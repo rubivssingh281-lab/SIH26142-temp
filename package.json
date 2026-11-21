@@ -5,6 +5,7 @@
   "description": "Deep Learning Based Super Resolution Mapping (SRM) from Medium Resolution Satellite Imageries",
   "scripts": {
     "dev": "bash run.sh",
+    "dev:win": "powershell -ExecutionPolicy Bypass -File run.ps1",
     "build": "npm --prefix frontend run build",
     "start": "npm --prefix frontend run start",
     "install": "npm --prefix frontend install",
