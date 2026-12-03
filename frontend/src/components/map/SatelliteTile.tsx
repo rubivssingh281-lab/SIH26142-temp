@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { seededRandom, hashInt, cn } from "@/lib/utils";
 import { imageFor, heatImageFor } from "@/lib/imagery";
+import { resolveMediaUrl } from "@/lib/api";
 
 /**
  * Procedural satellite / map imagery rendered as pure SVG from a string seed.
@@ -161,6 +162,17 @@ export function SatelliteTile({
     return { biome, spec, detailed, rivers, roads, fields, buildings, contours };
   }, [seed, variant, showStructure]);
 
+  if (seed.startsWith("/api/") || seed.startsWith("http://") || seed.startsWith("https://") || seed.startsWith("data:")) {
+    return (
+      <img
+        src={resolveMediaUrl(seed)}
+        alt=""
+        draggable={false}
+        className={cn(className, "object-cover select-none")}
+      />
+    );
+  }
+
   // Prefer a real satellite photo when the seed maps to one.
   const realImg = imageFor(seed);
   if (realImg) {
@@ -250,8 +262,11 @@ export function SatelliteTile({
   );
 }
 
-/** Uncertainty heatmap tile — real thermal false-colour imagery. */
+/** Uncertainty heatmap tile — real thermal false-colour imagery or backend PNG. */
 export function HeatmapTile({ seed, className }: { seed: string; className?: string }) {
+  if (seed.startsWith("/api/") || seed.startsWith("http://") || seed.startsWith("https://") || seed.startsWith("data:")) {
+    return <img src={resolveMediaUrl(seed)} alt="" draggable={false} className={cn(className, "object-cover select-none")} />;
+  }
   const heat = heatImageFor(seed);
   if (heat) {
     return <img src={heat} alt="" draggable={false} className={cn(className, "object-cover select-none")} />;

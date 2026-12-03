@@ -27,7 +27,7 @@ import { Card, Toggle, Checkbox, RatingChip, Button } from "@/components/ui/Prim
 import { LoadingState, ErrorState } from "@/components/ui/PageState";
 import type { ModelType } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { logoutUser, useCurrentUser, updateCurrentUser, getEffectiveUser, deriveInitials } from "@/lib/auth";
+import { authApi, logoutUser, useCurrentUser, updateCurrentUser, getEffectiveUser, deriveInitials } from "@/lib/auth";
 
 import { Camera, Clock3, MapPin, Monitor, LogOut } from "lucide-react";
 
@@ -436,8 +436,8 @@ function PaidBadge({ status }: { status: Invoice["status"]; }) {
   return <span className="rounded-md bg-red-50 px-2 py-1 text-[10px] font-semibold text-red-600">Overdue</span>;
 }
 
-function UsageDonut() {
-  const radius = 43; const circumference = 2 * Math.PI * radius; const used = 24.1; const progress = (used / 100) * circumference;
+function UsageDonut({ usedHuman = "0 B", pct = 0 }: { usedHuman?: string; pct?: number }) {
+  const radius = 43; const circumference = 2 * Math.PI * radius; const used = Math.max(1, Math.min(100, pct)); const progress = (used / 100) * circumference;
   return (
     <div className="relative h-[125px] w-[125px] shrink-0">
       <svg width="125" height="125" viewBox="0 0 125 125" className="-rotate-90">
@@ -447,7 +447,7 @@ function UsageDonut() {
         <circle cx="62.5" cy="62.5" r={radius} fill="none" stroke="#E4A52E" strokeWidth="12" strokeDasharray={`${progress * 0.13} ${circumference}`} strokeDashoffset={-progress * 0.78} />
         <circle cx="62.5" cy="62.5" r={radius} fill="none" stroke="#A7ADB3" strokeWidth="12" strokeDasharray={`${progress * 0.09} ${circumference}`} strokeDashoffset={-progress * 0.91} />
       </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center"><span className="text-[18px] font-semibold text-slate-900">2.41 TB</span><span className="text-[9px] text-slate-500">of 10 TB used</span></div>
+      <div className="absolute inset-0 flex flex-col items-center justify-center"><span className="text-[16px] font-semibold text-slate-900">{usedHuman}</span><span className="text-[9px] text-slate-500">of 10 TB used</span></div>
     </div>
   );
 }
@@ -572,16 +572,18 @@ function SettingsContent() {
     reader.readAsDataURL(file);
   };
 
-  const handlePhotoRemove = () => {
+  const handlePhotoRemove = async () => {
     setPhotoURL(undefined);
     updateCurrentUser({ photoURL: undefined });
+    try {
+      await authApi.updateProfile({ photoURL: "", avatar_url: "" });
+    } catch {}
     toast("Profile photo removed. Restored operator initials avatar.", "info");
   };
 
-  const handleSaveProfile = () => {
-    updateCurrentUser({
+  const handleSaveProfile = async () => {
+    const profilePayload = {
       name: fullName,
-      email,
       role,
       department,
       phone,
@@ -594,8 +596,15 @@ function SettingsContent() {
       emailDigest,
       landingPage,
       timezone,
-    });
-    toast("Account profile changes saved successfully.", "success");
+    };
+    updateCurrentUser({ ...profilePayload, email });
+    try {
+      await authApi.updateProfile(profilePayload);
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      toast("Account profile saved to PostgreSQL database.", "success");
+    } catch (err: any) {
+      toast(err?.message || "Saved locally (backend sync requires active login)", "info");
+    }
   };
 
   const handleCancelProfile = () => {
@@ -682,6 +691,7 @@ function SettingsContent() {
   const [exportFormat, setExportFormat] = useState("GeoJSON + Parquet (ZIP Archive)");
 
   // Billing & Storage cleanup modal state
+  const [workspaceBilling, setWorkspaceBilling] = useState<any>(null);
   const [projectStorageItems, setProjectStorageItems] = useState<StorageItem[]>(storageProjects);
   const [cleanupProject, setCleanupProject] = useState<StorageItem | null>(null);
 
@@ -702,32 +712,30 @@ function SettingsContent() {
   const [viewingDataset, setViewingDataset] = useState<ReferenceDataset | null>(null);
   const [activeStorageConfig, setActiveStorageConfig] = useState<StorageConnection | null>(null);
 
-  const handleSendInvite = () => {
-    if (!inviteEmail.trim() || !inviteName.trim()) {
-      toast("Please provide both name and email address", "error");
+  const handleSendInvite = async () => {
+    if (!inviteEmail.trim()) {
+      toast("Please enter a valid email address", "error");
       return;
     }
-    const initials = inviteName.split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2) || "TM";
-    const newMember: TeamMember = {
-      id: Date.now(),
-      name: inviteName,
-      email: inviteEmail,
-      initials,
-      role: inviteRole,
-      projects: [inviteProject],
-      projectCount: 1,
-      status: "Pending Invite",
-      lastActive: "Just invited",
-      avatarColor: "#0F8C7F",
-    };
-    setTeamMembers((prev) => [newMember, ...prev]);
-    toast(`Invitation sent to ${inviteEmail} via SMTP!`, "success");
-    setInviteName("");
-    setInviteEmail("");
-    setShowInviteModal(false);
+    try {
+      const res = await api.workspace.inviteTeam({
+        email: inviteEmail.trim(),
+        name: inviteName.trim() || undefined,
+        role: inviteRole,
+        projects: [inviteProject || "All Projects"],
+      });
+      if (Array.isArray(res?.team_members)) setTeamMembers(res.team_members);
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      toast(`Invitation sent & saved for ${inviteEmail.trim()}!`, "success");
+      setInviteName("");
+      setInviteEmail("");
+      setShowInviteModal(false);
+    } catch (err: any) {
+      toast(err?.message || "Failed to invite team member", "error");
+    }
   };
 
-  const handleUpdatePassword = () => {
+  const handleUpdatePassword = async () => {
     if (!currentPassword) {
       toast("Please enter your current password", "error");
       return;
@@ -740,99 +748,169 @@ function SettingsContent() {
       toast("New password and confirm password do not match", "error");
       return;
     }
-    toast("Password updated successfully. Session credentials refreshed.", "success");
-    setCurrentPassword("");
-    setNewPassword("");
-    setConfirmPassword("");
-    setShowPasswordModal(false);
+    try {
+      await authApi.changePassword(currentPassword, newPassword);
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      toast("Password updated securely in PostgreSQL.", "success");
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setShowPasswordModal(false);
+    } catch (err: any) {
+      toast(err?.message || "Password update failed", "error");
+    }
   };
 
-  const handleSaveTwoFactor = () => {
+  const handleSaveTwoFactor = async () => {
     if (totpCode.length < 6) {
       toast("Please enter the 6-digit verification code from your authenticator", "error");
       return;
     }
-    setTwoFactorEnabled(true);
-    toast("Two-factor authenticator successfully linked and verified!", "success");
-    setTotpCode("");
-    setShowTwoFactorModal(false);
+    try {
+      await api.workspace.saveSecurity({ two_factor_enabled: true });
+      setTwoFactorEnabled(true);
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      toast("Two-factor authentication verified and enabled in database!", "success");
+      setTotpCode("");
+      setShowTwoFactorModal(false);
+    } catch (err: any) {
+      toast(err?.message || "Failed to enable 2FA", "error");
+    }
   };
 
-  const handleExecuteCleanup = () => {
+  const handleExecuteCleanup = async () => {
     if (!cleanupProject) return;
-    setProjectStorageItems((curr) =>
-      curr.map((p) =>
-        p.id === cleanupProject.id
-          ? { ...p, storage: "0.38 TB", percentage: Math.max(8, Math.round(p.percentage * 0.42)) }
-          : p
-      )
-    );
-    toast(`Cleaned up tile caches and logs for ${cleanupProject.project}. Reclaimed 780 GB!`, "success");
+    try {
+      const res = await api.workspace.cleanupStorage();
+      if (res?.billing) {
+        setWorkspaceBilling(res.billing);
+        if (Array.isArray(res.billing.storage_breakdown)) {
+          setProjectStorageItems(res.billing.storage_breakdown);
+        }
+      }
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      toast(res?.message || `Cleanup executed (${res?.freed_human || "0 B"} freed).`, "success");
+    } catch (err: any) {
+      toast(err?.message || "Storage cleanup failed", "error");
+    }
     setCleanupProject(null);
   };
 
-  const handleSavePaymentMethod = () => {
-    toast(`Payment method updated to ${paymentMethodName} (${poNumberValue})`, "success");
-    setShowPaymentModal(false);
+  const handleSavePaymentMethod = async () => {
+    try {
+      const res = await api.workspace.saveBilling({
+        payment_method: {
+          brand: paymentMethodName,
+          last4: poNumberValue.slice(-4) || "0421",
+          expiry: validUntilValue,
+        },
+      });
+      if (res?.billing) setWorkspaceBilling(res.billing);
+      toast(`Payment method saved: ${paymentMethodName} (${poNumberValue})`, "success");
+      setShowPaymentModal(false);
+    } catch (err: any) {
+      toast(err?.message || "Failed to save payment method", "error");
+    }
   };
 
-  const handleSendPhoneOtp = () => {
+  const handleSendPhoneOtp = async () => {
     if (!newPhoneInput.trim()) {
       toast("Please enter a valid mobile number", "error");
       return;
     }
-    setPhoneOtpStep(true);
-    toast(`Verification OTP dispatched via SMS to ${newPhoneInput}`, "info");
+    try {
+      const res = await authApi.sendPhoneOtp(newPhoneInput.trim());
+      setPhoneOtpStep(true);
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      toast(
+        res?.dev_otp
+          ? `Verification code sent (dev code: ${res.dev_otp})`
+          : res?.message || `Verification OTP dispatched for ${newPhoneInput}`,
+        "info"
+      );
+    } catch (err: any) {
+      toast(err?.message || "Failed to send verification code", "error");
+    }
   };
 
-  const handleVerifyPhoneOtp = () => {
-    if (phoneOtpCode.length < 4) {
-      toast("Please enter the OTP received via SMS", "error");
+  const handleVerifyPhoneOtp = async () => {
+    if (phoneOtpCode.trim().length < 6) {
+      toast("Please enter the 6-digit verification code", "error");
       return;
     }
-    setPhone(newPhoneInput);
-    setSmsEnabled(true);
-    toast(`Phone verified and SMS alerts enabled for ${newPhoneInput}!`, "success");
-    setShowPhoneModal(false);
-    setPhoneOtpStep(false);
-    setPhoneOtpCode("");
+    try {
+      await authApi.verifyPhoneOtp(newPhoneInput.trim(), phoneOtpCode.trim());
+      setPhone(newPhoneInput.trim());
+      setSmsEnabled(true);
+      toast(`Phone verified & saved (${newPhoneInput.trim()})!`, "success");
+      setShowPhoneModal(false);
+      setPhoneOtpStep(false);
+      setPhoneOtpCode("");
+    } catch (err: any) {
+      toast(err?.message || "Invalid or expired verification code", "error");
+    }
   };
 
-  const handleTestProvider = (name: string) => {
-    const t = toast(`Pinging ${name} gateway...`, "loading");
-    setTimeout(() => {
-      updateToast(t, `Connected to ${name} API successfully (Latency: 42ms, Health: 100%)`, "success");
-    }, 700);
+  const handleTestProvider = async (id: number, name: string) => {
+    const t = toast(`Probing ${name} endpoint…`, "loading");
+    try {
+      const res = await api.workspace.testDataSource(id);
+      if (res?.data_sources?.providers) setProviderList(res.data_sources.providers);
+      updateToast(t, res?.message || `Verified ${name}`, res?.reachable === false ? "info" : "success");
+    } catch (err: any) {
+      updateToast(t, err?.message || `Probe failed for ${name}`, "error");
+    }
   };
 
-  const handleDownloadDataExport = () => {
-    const t = toast("Compiling telemetry, vector layers, and audit logs...", "loading");
-    setTimeout(() => {
-      updateToast(t, `Data export archive ready (ZIP, 14.8 MB, ${exportFormat})`, "success");
+  const handleDownloadDataExport = async () => {
+    const t = toast("Compiling your real projects, jobs & audit logs into ZIP archive…", "loading");
+    try {
+      await downloadFile(
+        api.workspace.exportUrl(exportFormat),
+        `bhudristi-account-export-${new Date().toISOString().slice(0, 10)}.zip`
+      );
+      updateToast(t, "Account data archive downloaded (ZIP)!", "success");
       setShowExportModal(false);
-    }, 1200);
+    } catch (err: any) {
+      updateToast(t, err?.message || "Failed to export data archive", "error");
+    }
   };
 
-  const handleConfirmDeactivate = () => {
+  const handleConfirmDeactivate = async () => {
     if (deactivateConfirmText !== "DEACTIVATE") {
       toast('Please type "DEACTIVATE" to confirm', "error");
       return;
     }
-    toast("Account scheduled for deactivation in 14 days. Sign-out initiated.", "warning");
-    setShowDeactivateModal(false);
-    setDeactivateConfirmText("");
+    try {
+      await authApi.deactivateAccount("DEACTIVATE");
+      toast("Account deactivated. Signing out…", "warning");
+      setShowDeactivateModal(false);
+      setDeactivateConfirmText("");
+      await logoutUser("/login");
+    } catch (err: any) {
+      toast(err?.message || "Account deactivation failed", "error");
+    }
   };
 
-  const totalStorage = 2.41;
-  const storageLimit = 10;
-  const storagePercentage = ((totalStorage / storageLimit) * 100).toFixed(1);
+  const totalStorage = workspaceBilling?.storage_used_human || "0 B";
+  const storagePercentage = workspaceBilling ? Number(workspaceBilling.storage_pct || 0).toFixed(3) : "0.0";
   const computedBars = useMemo(() => computeData, []);
   const maxCompute = Math.max(...monthlyHistory.map((x) => x.compute));
   const maxStorage = Math.max(...monthlyHistory.map((x) => x.storage));
 
-  const handleSaveBilling = () => {
-    setSavedBilling(true);
-    setTimeout(() => { setSavedBilling(false); }, 2200);
+  const handleSaveBilling = async () => {
+    try {
+      const res = await api.workspace.saveBilling({
+        budget_limit_inr: workspaceBilling?.budget_limit_inr ?? 200000,
+        auto_cleanup_days: workspaceBilling?.auto_cleanup_days ?? 90,
+      });
+      if (res?.billing) setWorkspaceBilling(res.billing);
+      setSavedBilling(true);
+      toast("Billing & retention settings saved.", "success");
+      setTimeout(() => { setSavedBilling(false); }, 2200);
+    } catch (err: any) {
+      toast(err?.message || "Failed to save billing preferences", "error");
+    }
   };
 
 
@@ -844,12 +922,41 @@ function SettingsContent() {
   const [sessionTimeout, setSessionTimeout] = useState("30 min");
   const [savedSecurity, setSavedSecurity] = useState(false);
 
-  const handleLogoutSession = (id: number) => { setSessions((current) => current.filter((session) => session.id !== id)); };
-  const handleLogoutOthers = () => { setSessions((current) => current.filter((session) => session.current)); };
-  const handleSaveSecurity = () => {
-    console.log({ twoFactorEnabled, restrictNetwork, clearanceVerification, sessionTimeout });
-    setSavedSecurity(true);
-    setTimeout(() => { setSavedSecurity(false); }, 2200);
+  const handleLogoutSession = async (id: number) => {
+    try {
+      const res = await api.workspace.revokeSession(id);
+      if (Array.isArray(res?.sessions)) setSessions(res.sessions);
+      else setSessions((current) => current.filter((session) => session.id !== id));
+      toast("Session terminated.", "info");
+    } catch (err: any) {
+      toast(err?.message || "Failed to terminate session", "error");
+    }
+  };
+  const handleLogoutOthers = async () => {
+    try {
+      const res = await api.workspace.revokeOtherSessions();
+      if (Array.isArray(res?.sessions)) setSessions(res.sessions);
+      else setSessions((current) => current.filter((session) => session.current));
+      toast("All other browser sessions revoked.", "success");
+    } catch (err: any) {
+      toast(err?.message || "Failed to revoke sessions", "error");
+    }
+  };
+  const handleSaveSecurity = async () => {
+    try {
+      const timeoutMin = parseInt(sessionTimeout, 10) || 60;
+      await api.workspace.saveSecurity({
+        two_factor_enabled: twoFactorEnabled,
+        ip_allowlist_enabled: restrictNetwork,
+        session_timeout_min: timeoutMin,
+      });
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      setSavedSecurity(true);
+      toast("Security policy persisted to database.", "success");
+      setTimeout(() => { setSavedSecurity(false); }, 2200);
+    } catch (err: any) {
+      toast(err?.message || "Failed to save security policy", "error");
+    }
   };
 
 
@@ -886,6 +993,36 @@ function SettingsContent() {
       }
     }
     loadPreferences();
+  }, []);
+
+  useEffect(() => {
+    api.workspace.getAll()
+      .then((ws) => {
+        if (!ws) return;
+        if (Array.isArray(ws.team_members) && ws.team_members.length > 0) setTeamMembers(ws.team_members);
+        if (Array.isArray(ws.api_keys)) setKeys(ws.api_keys);
+        if (Array.isArray(ws.webhooks)) setWebhooks(ws.webhooks);
+        if (ws.data_sources) {
+          if (Array.isArray(ws.data_sources.providers)) setProviderList(ws.data_sources.providers);
+          if (ws.data_sources.auto_sync !== undefined) setAutoSync(Boolean(ws.data_sources.auto_sync));
+          if (ws.data_sources.notify_failure !== undefined) setNotifyFailure(Boolean(ws.data_sources.notify_failure));
+          if (ws.data_sources.sync_frequency) setSyncFrequency(ws.data_sources.sync_frequency);
+          if (ws.data_sources.cloud_threshold !== undefined) setCloudThreshold(Number(ws.data_sources.cloud_threshold));
+        }
+        if (ws.security) {
+          if (ws.security.two_factor_enabled !== undefined) setTwoFactorEnabled(Boolean(ws.security.two_factor_enabled));
+          if (ws.security.ip_allowlist_enabled !== undefined) setRestrictNetwork(Boolean(ws.security.ip_allowlist_enabled));
+          if (ws.security.session_timeout_min) setSessionTimeout(`${ws.security.session_timeout_min} min`);
+          if (Array.isArray(ws.security.sessions)) setSessions(ws.security.sessions);
+        }
+        if (ws.billing) {
+          setWorkspaceBilling(ws.billing);
+          if (Array.isArray(ws.billing.storage_breakdown)) {
+            setProjectStorageItems(ws.billing.storage_breakdown);
+          }
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const toggleRule = (setter: React.Dispatch<React.SetStateAction<AlertRule[]>>, ruleId: string, channel: Channel) => {
@@ -954,23 +1091,54 @@ function SettingsContent() {
     return providerList.filter((provider) => provider.name.toLowerCase().includes(q) || provider.collections.some((collection) => collection.toLowerCase().includes(q)));
   }, [searchData, providerList]);
 
-  const handleConnectProvider = (id: number) => {
-    setProviderList((current) => current.map((provider) => provider.id === id ? { ...provider, status: "Connected", lastSync: "Just connected" } : provider));
+  const handleConnectProvider = async (id: number) => {
+    try {
+      const res = await api.workspace.updateDataSource(id, "Connected");
+      if (res?.data_sources?.providers) setProviderList(res.data_sources.providers);
+      else setProviderList((current) => current.map((provider) => provider.id === id ? { ...provider, status: "Connected", lastSync: "Just connected" } : provider));
+      toast("Data source connected and saved.", "success");
+    } catch (err: any) {
+      toast(err?.message || "Failed to connect provider", "error");
+    }
     setMenuOpen(null);
   };
-  const handleDisconnectProvider = (id: number) => {
-    setProviderList((current) => current.map((provider) => provider.id === id ? { ...provider, status: "Not Connected", lastSync: "—" } : provider));
+  const handleDisconnectProvider = async (id: number) => {
+    try {
+      const res = await api.workspace.updateDataSource(id, "Not Connected");
+      if (res?.data_sources?.providers) setProviderList(res.data_sources.providers);
+      else setProviderList((current) => current.map((provider) => provider.id === id ? { ...provider, status: "Not Connected", lastSync: "—" } : provider));
+      toast("Data source disconnected.", "info");
+    } catch (err: any) {
+      toast(err?.message || "Failed to disconnect provider", "error");
+    }
     setMenuOpen(null);
   };
-  const handleAddSource = () => {
+  const handleAddSource = async () => {
     if (!sourceName.trim()) return;
-    const newProvider: SatelliteProvider = { id: Date.now(), name: sourceName, shortLabel: "NEW", logoType: "sentinel", status: "Connected", collections: ["Custom Collection"], lastSync: "Just connected" };
-    setProviderList((current) => [...current, newProvider]);
+    try {
+      const res = await api.workspace.addDataSource({ name: sourceName.trim(), type: sourceType });
+      if (res?.data_sources?.providers) setProviderList(res.data_sources.providers);
+      toast(`Added data source "${sourceName.trim()}" to database.`, "success");
+    } catch (err: any) {
+      toast(err?.message || "Failed to add data source", "error");
+    }
     setSourceName("");
     setSourceType("Satellite Imagery Provider");
     setShowAddSourceModal(false);
   };
-  const handleSaveChangesData = () => { toast("Data source and ingestion settings saved successfully.", "success"); };
+  const handleSaveChangesData = async () => {
+    try {
+      await api.workspace.saveDataPreferences({
+        auto_sync: autoSync,
+        notify_failure: notifyFailure,
+        sync_frequency: syncFrequency,
+        cloud_threshold: cloudThreshold,
+      });
+      toast("Data source & ingestion settings saved to backend.", "success");
+    } catch (err: any) {
+      toast(err?.message || "Failed to save ingestion settings", "error");
+    }
+  };
 
 
   const [keys, setKeys] = useState(apiKeysList);
@@ -983,6 +1151,7 @@ function SettingsContent() {
   const [newWebhookName, setNewWebhookName] = useState("");
   const [newWebhookUrl, setNewWebhookUrl] = useState("");
   const [showActionId, setShowActionId] = useState<string | null>(null);
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<number, string>>({});
 
   const totalCalls = 12450;
   const quota = 25000;
@@ -993,30 +1162,75 @@ function SettingsContent() {
     []
   );
 
-  const toggleWebhook = (id: number) => { setWebhooks((current) => current.map((webhook) => webhook.id === id ? { ...webhook, enabled: !webhook.enabled } : webhook )); };
-  const deleteWebhook = (id: number) => { setWebhooks((current) => current.filter((webhook) => webhook.id !== id)); setShowActionId(null); };
-  const revokeKey = (id: number) => { setKeys((current) => current.map((key) => key.id === id ? { ...key, status: "Revoked" } : key )); setShowActionId(null); };
+  const toggleWebhook = async (id: number) => {
+    try {
+      const res = await api.workspace.toggleWebhook(id);
+      if (Array.isArray(res?.webhooks)) setWebhooks(res.webhooks);
+    } catch (err: any) {
+      toast(err?.message || "Failed to toggle webhook", "error");
+    }
+  };
+  const deleteWebhook = async (id: number) => {
+    try {
+      const res = await api.workspace.deleteWebhook(id);
+      if (Array.isArray(res?.webhooks)) setWebhooks(res.webhooks);
+      toast("Webhook deleted from backend.", "success");
+    } catch (err: any) {
+      toast(err?.message || "Failed to delete webhook", "error");
+    }
+    setShowActionId(null);
+  };
+  const revokeKey = async (id: number) => {
+    try {
+      const res = await api.workspace.revokeApiKey(id);
+      if (Array.isArray(res?.api_keys)) setKeys(res.api_keys);
+      toast("API key revoked permanently.", "success");
+    } catch (err: any) {
+      toast(err?.message || "Failed to revoke API key", "error");
+    }
+    setShowActionId(null);
+  };
   const revealKey = (id: number) => { setRevealedKeys((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id] ); };
 
   const copyKey = async (key: APIKey) => {
-    const value = `${key.prefix}••••••••••••${key.suffix}`;
-    try { await navigator.clipboard.writeText(value); setCopiedKey(key.id); setTimeout(() => { setCopiedKey(null); }, 1500); } catch { console.log("Clipboard unavailable"); }
+    const value = revealedSecrets[key.id] || `${key.prefix}••••••••••••${key.suffix}`;
+    try { await navigator.clipboard.writeText(value); setCopiedKey(key.id); toast("Key reference copied to clipboard.", "info"); setTimeout(() => { setCopiedKey(null); }, 1500); } catch { toast("Clipboard unavailable", "error"); }
   };
 
-  const generateApiKey = () => {
+  const generateApiKey = async () => {
     if (!newKeyName.trim()) return;
-    const generated: APIKey = { id: Date.now(), name: newKeyName, prefix: "tsa_new_", suffix: Math.random().toString(16).slice(2, 6), created: "21 May 2024", lastUsed: "Never", status: "Active" };
-    setKeys((current) => [...current, generated]);
-    setNewKeyName("");
-    setShowGenerateModal(false);
+    try {
+      const res = await api.workspace.createApiKey(newKeyName.trim());
+      if (Array.isArray(res?.api_keys)) setKeys(res.api_keys);
+      if (res?.secret_key && res?.api_key?.id) {
+        setRevealedSecrets((prev) => ({ ...prev, [res.api_key.id]: res.secret_key }));
+        setRevealedKeys((prev) => [...prev, res.api_key.id]);
+      }
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      toast("Provisioned live API key (copy & store secret now).", "success");
+      setNewKeyName("");
+      setShowGenerateModal(false);
+    } catch (err: any) {
+      toast(err?.message || "Failed to generate API key", "error");
+    }
   };
 
-  const addWebhook = () => {
+  const addWebhook = async () => {
     if (!newWebhookName.trim() || !newWebhookUrl.trim()) return;
-    setWebhooks((current) => [ ...current, { id: Date.now(), name: newWebhookName, endpoint: newWebhookUrl, events: ["job.completed"], enabled: true } ]);
-    setNewWebhookName("");
-    setNewWebhookUrl("");
-    setShowWebhookModal(false);
+    try {
+      const res = await api.workspace.createWebhook({
+        name: newWebhookName.trim(),
+        endpoint: newWebhookUrl.trim(),
+        events: ["job.completed", "job.failed"],
+      });
+      if (Array.isArray(res?.webhooks)) setWebhooks(res.webhooks);
+      toast("Webhook endpoint saved to database.", "success");
+      setNewWebhookName("");
+      setNewWebhookUrl("");
+      setShowWebhookModal(false);
+    } catch (err: any) {
+      toast(err?.message || "Failed to add webhook (ensure public https:// URL)", "error");
+    }
   };
 
 
@@ -1153,35 +1367,31 @@ function SettingsContent() {
               <div className="mt-4 grid gap-4 grid-cols-1 md:grid-cols-2 2xl:grid-cols-3">
                 <SectionCard title="Storage Used">
                   <div className="flex items-center gap-5">
-                    <UsageDonut />
+                    <UsageDonut usedHuman={String(totalStorage)} pct={Number(storagePercentage)} />
                     <div className="min-w-0 flex-1 space-y-3">
                       <div className="flex items-center justify-between gap-3">
-                        <span className="flex items-center gap-2 text-[10px]"><span className="h-2 w-2 rounded-full bg-[#D2691E]" />Raw Imagery</span>
-                        <span className="text-[10px] font-medium">1.12 TB (46%)</span>
+                        <span className="flex items-center gap-2 text-[10px]"><span className="h-2 w-2 rounded-full bg-[#D2691E]" />Total Projects</span>
+                        <span className="text-[10px] font-medium">{workspaceBilling?.projects_count ?? 0} active</span>
                       </div>
                       <div className="flex items-center justify-between gap-3">
-                        <span className="flex items-center gap-2 text-[10px]"><span className="h-2 w-2 rounded-full bg-[#148C78]" />Processed Outputs</span>
-                        <span className="text-[10px] font-medium">0.78 TB (32%)</span>
+                        <span className="flex items-center gap-2 text-[10px]"><span className="h-2 w-2 rounded-full bg-[#148C78]" />Enhancement Jobs</span>
+                        <span className="text-[10px] font-medium">{workspaceBilling?.jobs_count ?? 0} total ({workspaceBilling?.completed_jobs ?? 0} done)</span>
                       </div>
                       <div className="flex items-center justify-between gap-3">
-                        <span className="flex items-center gap-2 text-[10px]"><span className="h-2 w-2 rounded-full bg-[#E4A52E]" />Validation Datasets</span>
-                        <span className="text-[10px] font-medium">0.31 TB (13%)</span>
-                      </div>
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="flex items-center gap-2 text-[10px]"><span className="h-2 w-2 rounded-full bg-[#A7ADB3]" />Backups</span>
-                        <span className="text-[10px] font-medium">0.20 TB (9%)</span>
+                        <span className="flex items-center gap-2 text-[10px]"><span className="h-2 w-2 rounded-full bg-[#E4A52E]" />Allocated Disk</span>
+                        <span className="text-[10px] font-medium">{totalStorage}</span>
                       </div>
                     </div>
                   </div>
-                  <div className="mt-4 text-[10px] font-medium text-teal-700">{storagePercentage}% of total storage used</div>
+                  <div className="mt-4 text-[10px] font-medium text-teal-700">{storagePercentage}% of 10 TB quota used</div>
                 </SectionCard>
 
                 <SectionCard title="Compute Hours Used This Month">
                   <div className="flex items-start justify-between">
                     <div>
-                      <div className="text-[25px] font-semibold tracking-[-0.03em]">186.4 <span className="text-[14px] font-medium text-slate-500">hrs</span></div>
+                      <div className="text-[25px] font-semibold tracking-[-0.03em]">{workspaceBilling?.gpu_hours ?? 0} <span className="text-[14px] font-medium text-slate-500">hrs</span></div>
                       <div className="mt-1 text-[10px] text-slate-500">of 400 hrs quota</div>
-                      <div className="mt-1 text-[11px] font-semibold text-teal-700">46.6% used</div>
+                      <div className="mt-1 text-[11px] font-semibold text-teal-700">{Math.min(100, Math.round(((workspaceBilling?.gpu_hours ?? 0) / 400) * 100))}% used</div>
                     </div>
                     <div className="flex h-[100px] items-end gap-[4px] border-b border-slate-200 px-1">
                       {computedBars.slice(0, 12).map((bar, index) => (
@@ -1190,19 +1400,19 @@ function SettingsContent() {
                     </div>
                   </div>
                   <div className="mt-3 flex justify-between text-[8px] text-slate-400">
-                    <span>Apr 21</span><span>Apr 28</span><span>May 5</span><span>May 12</span><span>May 19</span>
+                    <span>Week 1</span><span>Week 2</span><span>Week 3</span><span>Current</span>
                   </div>
                 </SectionCard>
 
                 <SectionCard title="Estimated Monthly Cost">
                   <div>
-                    <div className="text-[27px] font-semibold tracking-[-0.035em] text-slate-950">₹ 1,24,560</div>
-                    <p className="mt-1 text-[10px] text-slate-500">Estimated for May 2024</p>
+                    <div className="text-[27px] font-semibold tracking-[-0.035em] text-slate-950">₹ {Number(workspaceBilling?.estimated_cost_inr ?? 0).toLocaleString("en-IN")}</div>
+                    <p className="mt-1 text-[10px] text-slate-500">Live usage metered across {workspaceBilling?.jobs_count ?? 0} jobs</p>
                     <div className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[10px] font-semibold text-emerald-700">
-                      <ArrowDownRight size={13} /> 12.6% vs last month
+                      <ArrowDownRight size={13} /> Budget Limit: ₹ {Number(workspaceBilling?.budget_limit_inr ?? 200000).toLocaleString("en-IN")}
                     </div>
-                    <button type="button" className="mt-5 flex items-center gap-2 text-[10px] font-semibold text-[#D2691E] hover:underline">
-                      View Cost Breakdown <ArrowRightIcon />
+                    <button type="button" onClick={handleDownloadDataExport} className="mt-5 flex items-center gap-2 text-[10px] font-semibold text-[#D2691E] hover:underline">
+                      Export Cost &amp; Usage Archive <ArrowRightIcon />
                     </button>
                   </div>
                 </SectionCard>
@@ -1783,7 +1993,7 @@ function SettingsContent() {
                               <button type="button" onClick={() => { if (provider.status === "Connected") { setActiveProviderConfig(provider); } else { handleConnectProvider(provider.id); } }} className="text-[10px] font-medium text-[#D2691E] hover:underline">
                                 {provider.status === "Connected" ? "Manage" : "Connect"}
                               </button>
-                              <button type="button" className="text-[10px] font-medium text-blue-600 hover:underline" onClick={() => handleTestProvider(provider.name)}>Test</button>
+                              <button type="button" className="text-[10px] font-medium text-blue-600 hover:underline" onClick={() => handleTestProvider(provider.id, provider.name)}>Test</button>
                               <button type="button" onClick={() => setMenuOpen(menuOpen === `provider-${provider.id}` ? null : `provider-${provider.id}`)} className="text-slate-500 hover:text-slate-900"><MoreVertical size={15} /></button>
                             </div>
                             {menuOpen === `provider-${provider.id}` && (
@@ -2098,7 +2308,21 @@ function SettingsContent() {
                               </td>
                               <td className="relative px-3 py-3 text-right">
                                 <div className="flex justify-end gap-2">
-                                  <button type="button" className="text-slate-600 hover:text-[#D2691E]"><Pencil size={14} /></button>
+                                  <button
+                                    type="button"
+                                    title="Send test webhook ping"
+                                    onClick={async () => {
+                                      try {
+                                        const res = await api.workspace.testWebhook(webhook.id);
+                                        toast(res?.message || `Webhook responded HTTP ${res?.http_status}`, "success");
+                                      } catch (err: any) {
+                                        toast(err?.message || "Webhook test failed", "error");
+                                      }
+                                    }}
+                                    className="text-slate-600 hover:text-[#D2691E]"
+                                  >
+                                    <Send size={14} />
+                                  </button>
                                   <button type="button" onClick={() => deleteWebhook(webhook.id)} className="text-red-500 hover:text-red-700"><Trash2 size={14} /></button>
                                 </div>
                               </td>

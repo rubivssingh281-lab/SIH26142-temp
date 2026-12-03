@@ -5,7 +5,15 @@
  * blob URL. Throws on non-2xx so callers can surface an error toast.
  */
 export async function downloadFile(href: string, filename: string): Promise<void> {
-  const res = await fetch(href, { cache: "no-store" });
+  let token = "";
+  if (typeof window !== "undefined") {
+    token = localStorage.getItem("bhudristi_token") || localStorage.getItem("ip-sakti-token") || "";
+  }
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  const res = await fetch(href, { cache: "no-store", headers });
   if (!res.ok) throw new Error(`Download failed (${res.status})`);
   const blob = await res.blob();
   const objUrl = URL.createObjectURL(blob);

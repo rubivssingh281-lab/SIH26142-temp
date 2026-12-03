@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Layers,
@@ -28,13 +29,39 @@ import { LoadingState, ErrorState } from "@/components/ui/PageState";
 import { cn } from "@/lib/utils";
 
 export default function DashboardPage() {
-  const { data, error, loading, refetch } = useFetch(() => api.getDashboard());
+  const [selectedProject, setSelectedProject] = useState<string>("All Projects");
 
-  if (loading) return <div className="p-6"><LoadingState /></div>;
+  useEffect(() => {
+    const saved = localStorage.getItem("bhudristi_selected_project");
+    if (saved) setSelectedProject(saved);
+    const onProjectChange = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      setSelectedProject(detail || "All Projects");
+    };
+    window.addEventListener("bhudristi-project-changed", onProjectChange);
+    return () => window.removeEventListener("bhudristi-project-changed", onProjectChange);
+  }, []);
+
+  const { data, error, loading, refetch } = useFetch(
+    () => api.getDashboard(selectedProject),
+    [selectedProject]
+  );
+
+  useEffect(() => {
+    const isProcessing = (data?.stats?.processing_jobs ?? 0) > 0;
+    const intervalMs = isProcessing ? 4000 : 15000;
+    const timer = setInterval(() => {
+      refetch();
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [data?.stats?.processing_jobs, refetch]);
+
+  if (loading && !data) return <div className="p-6"><LoadingState /></div>;
   if (error) return <div className="p-6"><ErrorState error={error} /></div>;
   if (!data) return null;
 
-  const { stats, system_status: sys, recent_job: rj, recent_jobs, last_updated } = data;
+  const { stats, system_status: sys, recent_job: rj, recent_jobs, last_updated, aoi_features = [] } = data;
+  const hasRealJob = rj.job_id !== "NONE";
 
   return (
     <div className="p-2.5 sm:p-3 space-y-2.5 sm:space-y-3 min-w-0 w-full">
@@ -78,43 +105,69 @@ export default function DashboardPage() {
         <Card className="xl:col-span-2 p-2.5 sm:p-5">
           <div className="flex items-center justify-between gap-2 mb-2.5 sm:mb-4">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="h-2 w-2 rounded-full bg-teal shrink-0" />
-              <h3 className="text-[14px] sm:text-[17px] font-semibold text-ink truncate">Recent Job: {rj.job_id}</h3>
+              <span className={cn("h-2 w-2 rounded-full shrink-0", hasRealJob ? "bg-teal" : "bg-muted")} />
+              <h3 className="text-[14px] sm:text-[17px] font-semibold text-ink truncate">
+                {hasRealJob ? `Recent Job: ${rj.job_id}` : "Recent Enhancement Job"}
+              </h3>
             </div>
-            <StatusBadge status={rj.status} />
+            {hasRealJob && <StatusBadge status={rj.status} />}
           </div>
 
-          {/* 3 Satellite Images SIDE-BY-SIDE on mobile to save vertical scrolling */}
-          <div className="grid grid-cols-3 gap-1.5 sm:gap-3 items-stretch">
-            <ImagePanel label="Sentinel-2 (LR)" chip={rj.lr_resolution}>
-              <SatelliteTile seed={rj.lr_image} variant="lr" className="h-full w-full" />
-            </ImagePanel>
-            <div className="flex items-center justify-center relative w-full">
-              <ArrowBubble className="hidden md:grid -left-3" />
-              <ImagePanelInner label="भू DRISTI (SR)" chip={rj.sr_resolution}>
-                <SatelliteTile seed={rj.sr_image} variant="sr" className="h-full w-full" />
-              </ImagePanelInner>
-              <ArrowBubble className="hidden md:grid -right-3" />
+          {!hasRealJob ? (
+            <div className="rounded-xl border border-dashed border-line-strong bg-canvas/40 p-6 sm:p-10 text-center space-y-3">
+              <div className="text-[15px] font-semibold text-ink">No enhancement jobs recorded for your account yet</div>
+              <p className="text-[12.5px] text-muted max-w-md mx-auto">
+                Submit a Sentinel-2 AOI job or upload a 4-band GeoTIFF to run real-time 4× super-resolution using{" "}
+                <span className="font-mono text-ink-soft">{rj.model}</span>.
+              </p>
+              <div className="flex items-center justify-center gap-3 pt-1">
+                <Link href="/new-job">
+                  <Button className="h-9 px-4 text-[13px] gap-1.5">
+                    <Plus size={15} /> Launch First Job
+                  </Button>
+                </Link>
+                <Link href="/upload">
+                  <Button variant="secondary" className="h-9 px-4 text-[13px] gap-1.5">
+                    <UploadCloud size={15} /> Upload GeoTIFF
+                  </Button>
+                </Link>
+              </div>
             </div>
-            <ImagePanel label="Uncertainty" footer="Uncertainty" gradientFooter>
-              <HeatmapTile seed={rj.uncertainty_image} className="h-full w-full" />
-            </ImagePanel>
-          </div>
+          ) : (
+            <>
+              {/* 3 Satellite Images SIDE-BY-SIDE */}
+              <div className="grid grid-cols-3 gap-1.5 sm:gap-3 items-stretch">
+                <ImagePanel label="Sentinel-2 (LR)" chip={rj.lr_resolution}>
+                  <SatelliteTile seed={rj.lr_image} variant="lr" className="h-full w-full" />
+                </ImagePanel>
+                <div className="flex items-center justify-center relative w-full">
+                  <ArrowBubble className="hidden md:grid -left-3" />
+                  <ImagePanelInner label="भू DRISTI (SR)" chip={rj.sr_resolution}>
+                    <SatelliteTile seed={rj.sr_image} variant="sr" className="h-full w-full" />
+                  </ImagePanelInner>
+                  <ArrowBubble className="hidden md:grid -right-3" />
+                </div>
+                <ImagePanel label="Uncertainty" footer="Uncertainty" gradientFooter>
+                  <HeatmapTile seed={rj.uncertainty_image} className="h-full w-full" />
+                </ImagePanel>
+              </div>
 
-          {/* Compact metadata strip */}
-          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 sm:gap-3 mt-2.5 sm:mt-5 pt-2 sm:pt-4 border-t border-line">
-            <Meta icon={<Maximize2 size={13} />} label="Area" value={`${rj.area_km2} km²`} />
-            <Meta icon={<MapPin size={13} />} label="Location" value={rj.location} />
-            <Meta icon={<CalendarDays size={13} />} label="Acquired" value={rj.acquisition_date} />
-            <Meta icon={<Box size={13} />} label="Model" value={rj.model} />
-            <Meta icon={<TrendingUp size={13} />} label="Gain" value={rj.resolution_gain} />
-          </div>
+              {/* Compact metadata strip */}
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 sm:gap-3 mt-2.5 sm:mt-5 pt-2 sm:pt-4 border-t border-line">
+                <Meta icon={<Maximize2 size={13} />} label="Area" value={`${rj.area_km2} km²`} />
+                <Meta icon={<MapPin size={13} />} label="Location" value={rj.location} />
+                <Meta icon={<CalendarDays size={13} />} label="Acquired" value={rj.acquisition_date} />
+                <Meta icon={<Box size={13} />} label="Model" value={rj.model} />
+                <Meta icon={<TrendingUp size={13} />} label="Gain" value={rj.resolution_gain} />
+              </div>
 
-          <div className="mt-2.5 sm:mt-4 text-center">
-            <Link href={`/comparison?job=${rj.job_id}`} className="inline-flex items-center gap-1 text-primary text-[12px] sm:text-[14px] font-medium hover:gap-2 transition-all">
-              Open in Comparison Viewer <ArrowRight size={14} />
-            </Link>
-          </div>
+              <div className="mt-2.5 sm:mt-4 text-center">
+                <Link href={`/comparison?job=${rj.job_id}`} className="inline-flex items-center gap-1 text-primary text-[12px] sm:text-[14px] font-medium hover:gap-2 transition-all">
+                  Open in Comparison Viewer <ArrowRight size={14} />
+                </Link>
+              </div>
+            </>
+          )}
         </Card>
 
         {/* Right column: Status & Actions */}
@@ -161,7 +214,7 @@ export default function DashboardPage() {
         <Card className="p-2.5 sm:p-5">
           <div className="flex items-center justify-between mb-2 sm:mb-4">
             <h3 className="text-[14px] sm:text-[17px] font-semibold text-ink">Project Activity Map</h3>
-            <span className="text-[11px] sm:text-[12px] text-muted">Ladakh AOI</span>
+            <span className="text-[11px] sm:text-[12px] text-muted">{selectedProject}</span>
           </div>
           <MapCanvas
             seed="ladakh-mtn-activity"
@@ -183,7 +236,7 @@ export default function DashboardPage() {
                 ))}
               </div>
             }
-            overlay={<ActivityPolygons />}
+            overlay={<ActivityPolygons features={aoi_features} />}
           />
         </Card>
 
@@ -205,18 +258,26 @@ export default function DashboardPage() {
                 </tr>
               </thead>
               <tbody>
-                {recent_jobs.map((j) => (
-                  <tr key={j.job_id} className="border-b border-line last:border-0 hover:bg-canvas/50 transition">
-                    <td className="py-2 font-medium text-ink whitespace-nowrap">
-                      <Link href={`/comparison?job=${j.job_id}`} className="text-primary hover:underline font-mono text-[11.5px] sm:text-[13px]">
-                        {j.job_id}
-                      </Link>
+                {recent_jobs.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-8 text-center text-muted text-[12.5px]">
+                      No jobs in your workspace yet.
                     </td>
-                    <td className="py-2 text-ink-soft truncate max-w-[120px]">{j.project}</td>
-                    <td className="py-2"><StatusBadge status={j.status} plain /></td>
-                    <td className="py-2 text-ink-soft whitespace-nowrap">{j.resolution_gain}</td>
                   </tr>
-                ))}
+                ) : (
+                  recent_jobs.map((j) => (
+                    <tr key={j.job_id} className="border-b border-line last:border-0 hover:bg-canvas/50 transition">
+                      <td className="py-2 font-medium text-ink whitespace-nowrap">
+                        <Link href={`/comparison?job=${j.job_id}`} className="text-primary hover:underline font-mono text-[11.5px] sm:text-[13px]">
+                          {j.job_id}
+                        </Link>
+                      </td>
+                      <td className="py-2 text-ink-soft truncate max-w-[120px]">{j.project}</td>
+                      <td className="py-2"><StatusBadge status={j.status} plain /></td>
+                      <td className="py-2 text-ink-soft whitespace-nowrap">{j.resolution_gain}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -329,14 +390,36 @@ function StatusTile({ title, status, statusColor, check, children }: { title: st
   );
 }
 
-function ActivityPolygons() {
-  const polys = [
-    { pts: "16,42 26,36 30,46 22,54 14,52", c: "#0F8C7F" },
-    { pts: "34,30 44,26 46,38 38,42", c: "#0F8C7F" },
-    { pts: "60,34 68,30 72,44 64,50 58,44", c: "#0F8C7F" },
-    { pts: "50,58 60,54 64,68 54,72 48,64", c: "#D6532B" },
-    { pts: "68,60 78,58 80,70 70,74", c: "#D6532B" },
-  ];
+function ActivityPolygons({
+  features = [],
+}: {
+  features?: Array<{ job_id: string; status: string; aoi_coordinates: number[][] }>;
+}) {
+  if (!features.length) return null;
+  const polys = features.slice(0, 6).map((f, idx) => {
+    const color =
+      f.status === "failed" ? "#C64545" : f.status === "queued" ? "#E0902B" : "#0F8C7F";
+    const coords = f.aoi_coordinates;
+    if (coords.length >= 3) {
+      const lats = coords.map((c) => c[0]);
+      const lngs = coords.map((c) => c[1]);
+      const minLat = Math.min(...lats);
+      const maxLat = Math.max(...lats) || minLat + 0.01;
+      const minLng = Math.min(...lngs);
+      const maxLng = Math.max(...lngs) || minLng + 0.01;
+      const offsetX = 16 + (idx % 3) * 26;
+      const offsetY = 24 + Math.floor(idx / 3) * 32;
+      const pts = coords
+        .map(([lat, lng]) => {
+          const x = offsetX + ((lng - minLng) / Math.max(0.001, maxLng - minLng)) * 20;
+          const y = offsetY + (1 - (lat - minLat) / Math.max(0.001, maxLat - minLat)) * 20;
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(" ");
+      return { pts, c: color };
+    }
+    return { pts: `${18 + idx * 12},36 ${28 + idx * 12},32 ${32 + idx * 12},46 ${20 + idx * 12},48`, c: color };
+  });
   return (
     <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 h-full w-full">
       {polys.map((p, i) => (

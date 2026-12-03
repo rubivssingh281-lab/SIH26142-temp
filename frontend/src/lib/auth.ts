@@ -495,4 +495,47 @@ export const authApi = {
   async me() {
     return authFetch<AuthUser & { is_authenticated: boolean }>("/api/v1/auth/me");
   },
+
+  async updateProfile(payload: Partial<AuthUser>) {
+    const res = await authFetch<{ status: string; user: AuthUser }>("/api/v1/auth/profile", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    if (res?.user) {
+      updateCurrentUser(res.user as Partial<CurrentUserProfile>);
+    }
+    return res;
+  },
+
+  async changePassword(current_password: string, new_password: string) {
+    return authFetch<{ status: string; message: string }>("/api/v1/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    });
+  },
+
+  async deactivateAccount(confirmation: string) {
+    return authFetch<{ status: string; message: string }>("/api/v1/auth/deactivate", {
+      method: "POST",
+      body: JSON.stringify({ confirmation }),
+    });
+  },
+
+  async sendPhoneOtp(phone: string) {
+    return authFetch<{ status: string; phone: string; message: string; dev_otp?: string }>("/api/v1/auth/phone/send-otp", {
+      method: "POST",
+      body: JSON.stringify({ phone }),
+    });
+  },
+
+  async verifyPhoneOtp(phone: string, otp: string) {
+    const res = await authFetch<{ status: string; phone: string; user: AuthUser }>("/api/v1/auth/phone/verify-otp", {
+      method: "POST",
+      body: JSON.stringify({ phone, otp }),
+    });
+    if (res?.user) {
+      updateCurrentUser(res.user as Partial<CurrentUserProfile>);
+    }
+    return res;
+  },
 };

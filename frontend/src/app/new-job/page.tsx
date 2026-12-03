@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
@@ -47,11 +47,32 @@ const MODEL_ICONS: Record<ModelType, React.ElementType> = { gan: Boxes, diffusio
 export default function NewJobPage() {
   const router = useRouter();
   const [step] = useState(0);
-  const [model, setModel] = useState<ModelType>("gan");
+  const [model, setModel] = useState<ModelType>("cnn");
   const [resolution, setResolution] = useState(2.5);
   const [bands, setBands] = useState({ rgb: true, nir: true, swir: false });
   const [project, setProject] = useState("Ladakh Border Infrastructure");
+  const [projectOptions, setProjectOptions] = useState<string[]>([
+    "Ladakh Border Infrastructure",
+    "Arunachal Outposts",
+    "Siachen Glacier",
+    "Thar Strategic Border",
+  ]);
   const [jobName, setJobName] = useState("SR_v2_Ladakh_AOI_01");
+
+  useEffect(() => {
+    const savedProj = localStorage.getItem("bhudristi_selected_project");
+    if (savedProj && savedProj !== "All Projects") {
+      setProject(savedProj);
+    }
+    api.getProjects()
+      .then((res) => {
+        if (res?.projects?.length) {
+          const names = res.projects.map((p) => p.name);
+          setProjectOptions((prev) => Array.from(new Set([...names, ...prev])));
+        }
+      })
+      .catch(() => {});
+  }, []);
   const [source, setSource] = useState("sentinel-2");
   const [submitting, setSubmitting] = useState(false);
   const [showAoiModal, setShowAoiModal] = useState(false);
@@ -93,7 +114,9 @@ export default function NewJobPage() {
         area_km2: aoi.areaKm2,
         location: aoi.formattedLocation,
       });
-      toast(`Job ${res.job_id} scheduled for ${aoi.formattedLocation} (${aoi.areaKm2} km²)! Live notification dispatched.`, "success");
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      window.dispatchEvent(new Event("bhudristi-projects-updated"));
+      toast(`Job ${res.job_id} queued for ${aoi.formattedLocation} (${aoi.areaKm2} km²)!`, "success");
       router.push(`/queue?new=${res.job_id}`);
     } catch (err: any) {
       toast(err?.message || "Failed to submit job", "error");
@@ -255,10 +278,9 @@ export default function NewJobPage() {
           <div className="grid grid-cols-2 gap-2 sm:gap-4">
             <Field label="Project" required>
               <select className="select h-9 sm:h-11 text-[11.5px] sm:text-[14px]" value={project} onChange={(e) => setProject(e.target.value)}>
-                <option>Ladakh Border Infrastructure</option>
-                <option>Arunachal Outposts</option>
-                <option>Siachen Glacier</option>
-                <option>Thar Strategic Border</option>
+                {projectOptions.map((opt) => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
               </select>
             </Field>
             <Field label="Job Name" required>

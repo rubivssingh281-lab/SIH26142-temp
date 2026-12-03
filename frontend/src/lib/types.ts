@@ -59,6 +59,14 @@ export interface DashboardResponse {
   recent_job: RecentJobPreview;
   recent_jobs: JobSummary[];
   last_updated: string;
+  active_project?: string | null;
+  aoi_features?: Array<{
+    job_id: string;
+    project: string;
+    status: string;
+    location: string;
+    aoi_coordinates: number[][];
+  }>;
 }
 
 /* ----------------------------------------------------------------------- Jobs */

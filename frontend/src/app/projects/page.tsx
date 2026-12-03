@@ -21,6 +21,7 @@ import {
   SlidersHorizontal,
   ClipboardList,
   Eye,
+  Trash2,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useFetch } from "@/lib/useFetch";
@@ -35,11 +36,12 @@ import { cn } from "@/lib/utils";
 export default function ProjectsPage() {
   const router = useRouter();
   const [category, setCategory] = useState("All");
+  const [sort, setSort] = useState("recent");
   const [q, setQ] = useState("");
   const [view, setView] = useState<"grid" | "list">("grid");
   const [page, setPage] = useState(1);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>("ladakh-border-infrastructure");
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
 
   // New Project form states
   const [newProjectName, setNewProjectName] = useState("");
@@ -47,9 +49,23 @@ export default function ProjectsPage() {
   const [newProjectDescription, setNewProjectDescription] = useState("");
   const [newProjectArea, setNewProjectArea] = useState("1450");
 
-  const { data, error, loading } = useFetch(() => api.getProjects({ category, q }), [category, q]);
+  const { data, error, loading, refetch } = useFetch(
+    () => api.getProjects({ category, q, sort, page }),
+    [category, q, sort, page]
+  );
 
-  const handleCreateProject = (e: React.FormEvent) => {
+  const handleDeleteProject = async (id: string, name: string) => {
+    try {
+      await api.deleteProject(id);
+      window.dispatchEvent(new Event("bhudristi-projects-updated"));
+      toast(`Deleted project "${name}"`, "success");
+      refetch();
+    } catch (err: any) {
+      toast(err?.message || "Failed to delete project", "error");
+    }
+  };
+
+  const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProjectName.trim()) {
       toast("Please enter a project name", "error");
@@ -57,14 +73,25 @@ export default function ProjectsPage() {
     }
 
     const name = newProjectName.trim();
-    localStorage.setItem("bhudristi_selected_project", name);
-    setShowCreateModal(false);
-    toast(`Mission project "${name}" created and set as active workspace!`, "success");
-    setNewProjectName("");
-    setNewProjectDescription("");
-    setTimeout(() => {
-      router.push("/dashboard");
-    }, 800);
+    try {
+      await api.createProject({
+        name,
+        category: newProjectCategory,
+        description: newProjectDescription.trim(),
+        total_area_km2: Number(newProjectArea) || 0,
+      });
+      localStorage.setItem("bhudristi_selected_project", name);
+      window.dispatchEvent(new Event("bhudristi-projects-updated"));
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      window.dispatchEvent(new CustomEvent("bhudristi-project-changed", { detail: name }));
+      setShowCreateModal(false);
+      toast(`Project "${name}" created in database and set as active workspace!`, "success");
+      setNewProjectName("");
+      setNewProjectDescription("");
+      refetch();
+    } catch (err: any) {
+      toast(err?.message || "Failed to create project", "error");
+    }
   };
 
   const handleOpenProject = (name: string) => {
@@ -98,7 +125,18 @@ export default function ProjectsPage() {
         </div>
         <div className="flex items-center gap-2">
           <div className="relative">
-            <select className="select w-[130px] sm:w-[150px] h-9 sm:h-11 text-[12px] sm:text-[14px]"><option>Recent</option><option>Name</option><option>Area</option></select>
+            <select
+              value={sort}
+              onChange={(e) => {
+                setSort(e.target.value);
+                setPage(1);
+              }}
+              className="select w-[130px] sm:w-[150px] h-9 sm:h-11 text-[12px] sm:text-[14px]"
+            >
+              <option value="recent">Recent</option>
+              <option value="name">Name</option>
+              <option value="area">Area</option>
+            </select>
             <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
           </div>
           <div className="inline-flex rounded-lg border border-line-strong p-0.5 sm:p-1 gap-1 shrink-0">
@@ -128,8 +166,8 @@ export default function ProjectsPage() {
       {loading && !data ? <LoadingState /> : error ? <ErrorState error={error} /> : data && (
         <>
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5 items-start">
-            {data.projects.map((p) => {
-              const isSelected = p.id === selectedProjectId;
+            {data.projects.map((p, idx) => {
+              const isSelected = selectedProjectId ? p.id === selectedProjectId : idx === 0;
               return isSelected ? (
                 <FeaturedCard
                   key={p.id}
@@ -143,23 +181,23 @@ export default function ProjectsPage() {
                   p={p}
                   onSelect={() => setSelectedProjectId(p.id)}
                   onOpen={() => handleOpenProject(p.name)}
+                  onDelete={() => handleDeleteProject(p.id, p.name)}
                 />
               );
             })}
           </div>
 
-          {/* Pagination */}
-          <div className="flex items-center justify-center gap-1.5 pt-4">
-            <PageBtn onClick={() => setPage((p) => Math.max(1, p - 1))}><ChevronLeft size={15} /></PageBtn>
-            {[1, 2, 3, 4, 5].map((n) => (
-              <PageBtn key={n} active={n === page} onClick={() => setPage(n)}>
-                {n}
-              </PageBtn>
-            ))}
-            <span className="px-1 text-muted">…</span>
-            <PageBtn onClick={() => setPage(10)}>10</PageBtn>
-            <PageBtn onClick={() => setPage((p) => Math.min(10, p + 1))}><ChevronRight size={15} /></PageBtn>
-          </div>
+          {data.total > 12 && (
+            <div className="flex items-center justify-center gap-1.5 pt-4">
+              <PageBtn onClick={() => setPage((p) => Math.max(1, p - 1))}><ChevronLeft size={15} /></PageBtn>
+              {Array.from({ length: Math.max(1, Math.ceil(data.total / 12)) }, (_, idx) => idx + 1).map((n) => (
+                <PageBtn key={n} active={n === page} onClick={() => setPage(n)}>
+                  {n}
+                </PageBtn>
+              ))}
+              <PageBtn onClick={() => setPage((p) => Math.min(Math.ceil(data.total / 12), p + 1))}><ChevronRight size={15} /></PageBtn>
+            </div>
+          )}
         </>
       )}
 
@@ -268,25 +306,12 @@ function FeaturedCard({
   onOpen: () => void;
   onToggle?: () => void;
 }) {
-  const runs =
-    p.recent_runs && p.recent_runs.length > 0
-      ? p.recent_runs
-      : [
-          { date: "17 May", status: "completed" },
-          { date: "18 May", status: "completed" },
-          { date: "19 May", status: "failed" },
-          { date: "20 May", status: "completed" },
-          { date: "21 May", status: "queued" },
-        ];
+  const runs = p.recent_runs && p.recent_runs.length > 0 ? p.recent_runs : [];
 
   const team =
     p.team && p.team.length > 0
       ? p.team
-      : [
-          { initials: "AP", name: "Ananya Patel", color: "#D6532B" },
-          { initials: "RK", name: "Ravi Kumar", color: "#0F8C7F" },
-          { initials: "SS", name: "Sneha Singh", color: "#64748B" },
-        ];
+      : [{ initials: "OP", name: "Workspace Owner", color: "#D6532B" }];
 
   return (
     <Card className="rounded-2xl border border-line bg-surface overflow-hidden flex flex-col shadow-xs ring-1 ring-primary/25 transition-all duration-200">
@@ -320,26 +345,30 @@ function FeaturedCard({
 
           <div className="mt-5">
             <div className="text-[13px] font-semibold text-ink mb-3">Recent Job Runs</div>
-            <div className="flex items-center px-1">
-              {runs.map((r, i) => (
-                <div key={i} className="flex-1 flex flex-col items-center relative">
-                  {i < runs.length - 1 && (
-                    <div className="absolute top-[7px] left-1/2 w-full h-[2px] bg-[#99D5CF]" />
-                  )}
-                  <span
-                    className={cn(
-                      "relative z-10 h-3.5 w-3.5 rounded-full border-2 border-white shadow-2xs",
-                      r.status === "completed"
-                        ? "bg-[#D97706]"
-                        : r.status === "failed"
-                        ? "bg-[#E11D48]"
-                        : "bg-[#D1D5DB]"
+            {runs.length === 0 ? (
+              <div className="text-[12px] text-muted py-1.5">No enhancement jobs executed yet.</div>
+            ) : (
+              <div className="flex items-center px-1">
+                {runs.map((r, i) => (
+                  <div key={i} className="flex-1 flex flex-col items-center relative">
+                    {i < runs.length - 1 && (
+                      <div className="absolute top-[7px] left-1/2 w-full h-[2px] bg-[#99D5CF]" />
                     )}
-                  />
-                  <span className="text-[11px] text-muted mt-2 whitespace-nowrap">{r.date}</span>
-                </div>
-              ))}
-            </div>
+                    <span
+                      className={cn(
+                        "relative z-10 h-3.5 w-3.5 rounded-full border-2 border-white shadow-2xs",
+                        r.status === "completed"
+                          ? "bg-[#D97706]"
+                          : r.status === "failed"
+                          ? "bg-[#E11D48]"
+                          : "bg-[#D1D5DB]"
+                      )}
+                    />
+                    <span className="text-[11px] text-muted mt-2 whitespace-nowrap">{r.date}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -357,9 +386,6 @@ function FeaturedCard({
                   {t.initials}
                 </span>
               ))}
-              <span className="h-8 w-8 rounded-full ring-2 ring-white bg-[#F3F4F6] grid place-items-center text-[11px] font-semibold text-ink-soft shadow-2xs select-none">
-                +2
-              </span>
             </div>
           </div>
           <button
@@ -382,10 +408,12 @@ function CompactCard({
   p,
   onSelect,
   onOpen,
+  onDelete,
 }: {
   p: Project;
   onSelect: () => void;
   onOpen: () => void;
+  onDelete: () => void;
 }) {
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -445,6 +473,15 @@ function CompactCard({
               className="w-full text-left px-2.5 py-1.5 rounded-md hover:bg-canvas flex items-center gap-2 text-ink-soft"
             >
               <ClipboardList size={13} /> Validation Reports
+            </button>
+            <button
+              onClick={() => {
+                setMenuOpen(false);
+                onDelete();
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-md hover:bg-red-50 flex items-center gap-2 text-red-600 font-medium"
+            >
+              <Trash2 size={13} /> Delete Project
             </button>
           </div>
         )}

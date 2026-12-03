@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { toast } from "@/components/ui/Toast";
 import { Card, Button, ProgressBar } from "@/components/ui/Primitives";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 interface StagedFile {
@@ -61,35 +62,103 @@ const PRESET_FILES: StagedFile[] = [
 
 export default function UploadPage() {
   const router = useRouter();
-  const [files, setFiles] = useState<StagedFile[]>(PRESET_FILES);
+  const [files, setFiles] = useState<StagedFile[]>([]);
   const [provider, setProvider] = useState("sentinel-2");
   const [project, setProject] = useState("Ladakh Border Infrastructure");
+  const [projectOptions, setProjectOptions] = useState<string[]>([
+    "Ladakh Border Infrastructure",
+    "Arunachal Outposts",
+  ]);
   const [isUploading, setIsUploading] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  const handleSimulateUpload = (filename?: string) => {
-    setIsUploading(true);
-    const newName = filename || `S2A_MSIL2A_${Date.now()}_AOI_Sector7.tif`;
-    toast(`Ingesting ${newName} into Bhu-Dristi staging volume…`, "loading");
+  useEffect(() => {
+    const saved = localStorage.getItem("bhudristi_selected_project");
+    if (saved && saved !== "All Projects") setProject(saved);
+    api.getProjects()
+      .then((res) => {
+        if (res?.projects?.length) {
+          setProjectOptions(Array.from(new Set(res.projects.map((p) => p.name))));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
-    setTimeout(() => {
+  const handleRealUpload = async (fileObj: File) => {
+    setIsUploading(true);
+    toast(`Uploading & validating ${fileObj.name} via FastAPI + Rasterio…`, "loading");
+    try {
+      const res = await api.uploadGeoTiff(fileObj, project, "cnn");
       setFiles((prev) => [
         {
-          name: newName,
-          size: "182.4 MB",
-          type: "GeoTIFF (Multi-Spectral)",
-          bands: ["B02", "B03", "B04", "B08", "B11", "B12"],
-          cloudCover: "2.1%",
-          gsd: "10.0 m",
-          date: "12 Oct 2026",
+          name: fileObj.name,
+          size: `${(fileObj.size / (1024 * 1024)).toFixed(2)} MB`,
+          type: "GeoTIFF (Real Upload)",
+          bands: ["B02", "B03", "B04", "B08"],
+          cloudCover: "Auto-masked",
+          gsd: "10.0 m → 2.5 m",
+          date: new Date().toLocaleDateString(),
           progress: 100,
           uploaded: true,
         },
         ...prev,
       ]);
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      window.dispatchEvent(new Event("bhudristi-projects-updated"));
+      toast(`GeoTIFF ingested! Job ${res.job_id} running GeoSRNet ×4.`, "success");
+      setTimeout(() => router.push(`/queue?new=${res.job_id}`), 700);
+    } catch (err: any) {
+      toast(err?.message || "GeoTIFF upload failed (ensure valid 4-band projected .tif)", "error");
+    } finally {
       setIsUploading(false);
-      toast("Satellite scene ingested! Multi-spectral bands validated.", "success");
-    }, 1500);
+    }
+  };
+
+  const handleSimulateUpload = async (filename?: string) => {
+    setIsUploading(true);
+    const sceneName = (filename || `Sentinel2_AOI_${Date.now()}`).replace(/\.[^.]+$/, "");
+    toast(`Submitting real GeoSRNet ×4 sample job (${sceneName})…`, "loading");
+    try {
+      const res = await api.submitJob({
+        project: project || "Ladakh Border Infrastructure",
+        job_name: sceneName,
+        satellite_source: provider || "sentinel-2",
+        model: "cnn",
+        target_resolution_m: 2.5,
+        bands: ["RGB", "NIR"],
+        aoi_coordinates: [
+          [34.246, 77.545],
+          [34.251, 77.575],
+          [34.238, 77.592],
+          [34.221, 77.578],
+          [34.217, 77.548],
+        ],
+        area_km2: 12.64,
+        location: "34.2345° N, 77.5612° E",
+      });
+      setFiles((prev) => [
+        {
+          name: `${sceneName}.tif`,
+          size: "12.64 km² AOI",
+          type: "Sentinel-2 L2A (Synthesized UTM GeoTIFF)",
+          bands: ["B02", "B03", "B04", "B08"],
+          cloudCover: "1.8%",
+          gsd: "10.0 m → 2.5 m",
+          date: new Date().toLocaleDateString(),
+          progress: 100,
+          uploaded: true,
+        },
+        ...prev,
+      ]);
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      window.dispatchEvent(new Event("bhudristi-projects-updated"));
+      toast(`Sample GeoTIFF queued as Job ${res.job_id}!`, "success");
+      setTimeout(() => router.push(`/queue?new=${res.job_id}`), 500);
+    } catch (err: any) {
+      toast(err?.message || "Failed to enqueue sample GeoTIFF pipeline", "error");
+    } finally {
+      setIsUploading(false);
+    }
   };
 
   const handleRemove = (name: string) => {
@@ -98,10 +167,8 @@ export default function UploadPage() {
   };
 
   const handleStageForJob = () => {
-    toast("Staging selected satellite layers into New Enhancement Job…", "loading");
-    setTimeout(() => {
-      router.push("/new-job");
-    }, 600);
+    toast("Opening New Enhancement Job wizard…", "info");
+    router.push("/new-job");
   };
 
   return (
@@ -157,7 +224,7 @@ export default function UploadPage() {
               e.preventDefault();
               setIsDragOver(false);
               const file = e.dataTransfer.files[0];
-              handleSimulateUpload(file ? file.name : undefined);
+              if (file) handleRealUpload(file);
             }}
             className={cn(
               "rounded-2xl border-2 border-dashed p-8 text-center transition flex flex-col items-center justify-center bg-surface",
@@ -178,10 +245,11 @@ export default function UploadPage() {
               <label className="cursor-pointer inline-flex items-center gap-2 h-10 px-5 rounded-lg bg-primary text-white text-[13px] font-semibold hover:bg-primary-hover shadow-sm transition">
                 <input
                   type="file"
+                  accept=".tif,.tiff"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
-                    if (f) handleSimulateUpload(f.name);
+                    if (f) handleRealUpload(f);
                   }}
                 />
                 Browse Local Files
@@ -286,10 +354,9 @@ export default function UploadPage() {
                   onChange={(e) => setProject(e.target.value)}
                   className="w-full h-10 rounded-lg border border-line bg-surface px-3 text-[13px] outline-none focus:border-primary"
                 >
-                  <option>Ladakh Border Infrastructure</option>
-                  <option>Siachen Glacial Moraine</option>
-                  <option>Thar Desert Surveillance</option>
-                  <option>Arunachal Outposts</option>
+                  {projectOptions.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
                 </select>
               </div>
 
