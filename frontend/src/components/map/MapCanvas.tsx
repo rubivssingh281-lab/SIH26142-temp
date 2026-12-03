@@ -62,7 +62,7 @@ export function MapCanvas({
 
       {/* Top-left: drawing toolbar and/or legend (stacked, never overlapping) */}
       {(toolbar || legend) && (
-        <div className="absolute left-3 top-3 flex flex-col gap-2">
+        <div className="absolute left-3 top-3 z-20 flex flex-col gap-2">
           {toolbar}
           {legend}
         </div>
@@ -70,7 +70,7 @@ export function MapCanvas({
 
       {/* Top-right: zoom + layers controls */}
       {controls && (
-        <div className="absolute right-3 top-3 flex flex-col gap-1.5">
+        <div className="absolute right-3 top-3 z-20 flex flex-col gap-1.5">
           <MapBtn onClick={() => zoomBy(0.5)} disabled={zoom >= MAX_ZOOM} title="Zoom in"><Plus size={16} /></MapBtn>
           <MapBtn onClick={() => zoomBy(-0.5)} disabled={zoom <= MIN_ZOOM} title="Zoom out"><Minus size={16} /></MapBtn>
           <MapBtn onClick={() => { setZoom(1); }} title="Reset view"><Locate size={16} /></MapBtn>

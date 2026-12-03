@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+from pathlib import Path
+import shutil
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Principal, get_current_principal, owner_key
+from app.core.config import settings
 from app.core.dependencies import get_db
-from app.db.models import Job, Project
+from app.db.models import Job, JobStage, Project
+from app.repository.storage import object_storage
 from app.schemas import ProjectCreatePayload, ProjectsResponse
 from app.services import notification_service
 from app.services.job_service import ensure_project_exists
@@ -183,6 +187,7 @@ async def create_project(
 @router.delete("/projects/{project_id}")
 async def delete_project(
     project_id: str,
+    confirm_name: Optional[str] = Query(default=None),
     principal: Principal = Depends(get_current_principal),
     db: AsyncSession = Depends(get_db),
 ):
@@ -194,6 +199,48 @@ async def delete_project(
     if not proj:
         raise HTTPException(status_code=404, detail="Project not found")
 
+    if confirm_name is not None and confirm_name.strip() != proj.name.strip():
+        raise HTTPException(
+            status_code=400,
+            detail=f'Confirmation name mismatch. Please type "{proj.name}" exactly.',
+        )
+
+    # Clean up jobs and stored artifacts belonging to this user's project
+    job_rows = (
+        await db.execute(
+            select(Job).where(
+                Job.owner_id == user_owner,
+                or_(Job.project_id == proj.id, Job.project_name == proj.name),
+            )
+        )
+    ).scalars().all()
+
+    deleted_jobs = len(job_rows)
+    for j in job_rows:
+        if object_storage._is_local():
+            job_dir = (Path(settings.LOCAL_STORAGE_DIR) / j.id).resolve()
+            if job_dir.exists() and job_dir.is_dir():
+                shutil.rmtree(job_dir, ignore_errors=True)
+        await db.execute(delete(JobStage).where(JobStage.job_id == j.id))
+        await db.execute(delete(Job).where(Job.id == j.id))
+
+    deleted_name = proj.name
     await db.execute(delete(Project).where(Project.id == project_id, Project.owner_id == user_owner))
     await db.commit()
-    return {"status": "ok", "message": f"Project {project_id} deleted"}
+
+    await notification_service.create_notification(
+        db,
+        owner_id=user_owner,
+        org_id=principal.org_id,
+        notif_type="alert",
+        title="Project Deleted",
+        message=f'Project "{deleted_name}" and {deleted_jobs} associated job(s) were permanently removed.',
+        href="/projects",
+        tag="Project",
+    )
+    return {
+        "status": "ok",
+        "project_id": project_id,
+        "deleted_jobs": deleted_jobs,
+        "message": f'Project "{deleted_name}" deleted',
+    }

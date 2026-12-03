@@ -30,6 +30,14 @@ import { cn } from "@/lib/utils";
 
 export default function DashboardPage() {
   const [selectedProject, setSelectedProject] = useState<string>("All Projects");
+  const [selectedMapJobId, setSelectedMapJobId] = useState<string | null>(null);
+  const [mapLayer, setMapLayer] = useState<"sr" | "lr" | "unc">("sr");
+  const [visibleStatuses, setVisibleStatuses] = useState<Record<string, boolean>>({
+    completed: true,
+    processing: true,
+    failed: true,
+    queued: true,
+  });
 
   useEffect(() => {
     const saved = localStorage.getItem("bhudristi_selected_project");
@@ -48,13 +56,35 @@ export default function DashboardPage() {
   );
 
   useEffect(() => {
+    const onRefreshNeeded = () => {
+      refetch();
+    };
+    window.addEventListener("bhudristi-user-updated", onRefreshNeeded);
+    window.addEventListener("bhudristi-projects-updated", onRefreshNeeded);
+    return () => {
+      window.removeEventListener("bhudristi-user-updated", onRefreshNeeded);
+      window.removeEventListener("bhudristi-projects-updated", onRefreshNeeded);
+    };
+  }, [refetch]);
+
+  useEffect(() => {
     const isProcessing = (data?.stats?.processing_jobs ?? 0) > 0;
-    const intervalMs = isProcessing ? 4000 : 15000;
+    const intervalMs = isProcessing ? 3500 : 6000;
     const timer = setInterval(() => {
       refetch();
     }, intervalMs);
     return () => clearInterval(timer);
   }, [data?.stats?.processing_jobs, refetch]);
+
+  useEffect(() => {
+    if (!data?.recent_jobs?.length) {
+      setSelectedMapJobId(null);
+      return;
+    }
+    if (!selectedMapJobId || !data.recent_jobs.some((j) => j.job_id === selectedMapJobId)) {
+      setSelectedMapJobId(data.recent_jobs[0].job_id);
+    }
+  }, [data?.recent_jobs, selectedMapJobId]);
 
   if (loading && !data) return <div className="p-6"><LoadingState /></div>;
   if (error) return <div className="p-6"><ErrorState error={error} /></div>;
@@ -62,6 +92,24 @@ export default function DashboardPage() {
 
   const { stats, system_status: sys, recent_job: rj, recent_jobs, last_updated, aoi_features = [] } = data;
   const hasRealJob = rj.job_id !== "NONE";
+  const selectedMapJob = recent_jobs.find((j) => j.job_id === selectedMapJobId) || recent_jobs[0] || null;
+  const selectedMapFeature = aoi_features.find((f) => f.job_id === selectedMapJob?.job_id);
+  const resolvedMapSeed = selectedMapJob
+    ? (mapLayer === "lr"
+        ? selectedMapJob.lr_thumb || selectedMapFeature?.lr_image
+        : mapLayer === "unc"
+        ? selectedMapJob.uncertainty_thumb || selectedMapFeature?.uncertainty_image
+        : selectedMapJob.sr_thumb || selectedMapFeature?.sr_image) || selectedMapJob.job_id
+    : "ladakh-mtn-activity";
+  const statusCounts = {
+    completed: recent_jobs.filter((j) => j.status === "completed" || j.status === "done").length,
+    processing: recent_jobs.filter((j) => ["processing", "preprocessing", "inference", "postprocessing", "validation"].includes(j.status)).length,
+    failed: recent_jobs.filter((j) => j.status === "failed").length,
+    queued: recent_jobs.filter((j) => j.status === "queued" || j.status === "created").length,
+  };
+  const toggleStatusLayer = (key: string) => {
+    setVisibleStatuses((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   return (
     <div className="p-2.5 sm:p-3 space-y-2.5 sm:space-y-3 min-w-0 w-full">
@@ -96,7 +144,7 @@ export default function DashboardPage() {
           <Kpi title="Completed" value={stats.completed_this_month} sub="This month" icon={<CheckCircle2 size={17} className="text-success" />} iconBg="bg-success-bg" />
         </Link>
         <Link href="/settings?tab=billing" className="block w-[145px] sm:w-auto shrink-0 snap-start transition hover:scale-[1.01]">
-          <StorageKpi used={stats.storage_used_tb} total={stats.storage_total_tb} />
+          <StorageKpi stats={stats} />
         </Link>
       </div>
 
@@ -173,16 +221,39 @@ export default function DashboardPage() {
         {/* Right column: Status & Actions */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-3 sm:gap-5">
           <Card className="p-2.5 sm:p-5">
-            <SectionTitle>System Status</SectionTitle>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <SectionTitle>System Status</SectionTitle>
+              <span className="text-[10.5px] font-mono text-muted truncate" title={sys.host?.hostname || "Local Host"}>
+                {sys.host?.os_label || "Live Host"}
+              </span>
+            </div>
             <div className="grid grid-cols-2 gap-1.5 sm:gap-3">
-              <StatusTile title="GPU Cluster" status="Healthy" statusColor="text-teal">
+              <StatusTile
+                title={sys.gpu_cluster.label || "Host CPU"}
+                status={sys.gpu_cluster.detail || `${sys.gpu_cluster.utilization_pct}% · ${sys.gpu_cluster.health}`}
+                statusColor="text-teal"
+              >
                 <Sparkline data={sys.gpu_cluster.trend} width={75} height={20} />
               </StatusTile>
-              <StatusTile title="Storage" status={`${sys.storage.used_pct}% used`} statusColor="text-ink-soft">
+              <StatusTile
+                title="PC RAM"
+                status={sys.storage.detail || `${sys.host?.ram_used_gb ?? 0} / ${sys.host?.ram_total_gb ?? 0} GB`}
+                statusColor="text-ink-soft"
+              >
                 <Sparkline data={sys.storage.trend} width={75} height={20} color="#0F8C7F" />
               </StatusTile>
-              <StatusTile title="API Engine" status="Nominal" statusColor="text-teal" check />
-              <StatusTile title="Ingestion" status="Active" statusColor="text-teal" check />
+              <StatusTile
+                title="PC Disk"
+                status={`${stats.storage_used_pct ?? sys.storage.used_pct}% · ${Math.round(stats.storage_used_gb ?? 0)}/${Math.round(stats.storage_total_gb ?? 0)} GB`}
+                statusColor={(stats.storage_used_pct ?? sys.storage.used_pct) > 90 ? "text-amber-600" : "text-ink-soft"}
+                check={(stats.storage_used_pct ?? sys.storage.used_pct) <= 92}
+              />
+              <StatusTile
+                title="API & Engine"
+                status={`Nominal · ${sys.api_services?.latency_ms ?? 1}ms`}
+                statusColor="text-teal"
+                check
+              />
             </div>
           </Card>
 
@@ -209,40 +280,96 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Bottom: Activity Map & Recent Jobs */}
+      {/* Bottom: Recent Job Mapping & Recent Jobs */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 sm:gap-5 min-w-0">
         <Card className="p-2.5 sm:p-5">
-          <div className="flex items-center justify-between mb-2 sm:mb-4">
-            <h3 className="text-[14px] sm:text-[17px] font-semibold text-ink">Project Activity Map</h3>
-            <span className="text-[11px] sm:text-[12px] text-muted">{selectedProject}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2 sm:mb-4">
+            <div className="flex items-center gap-2 min-w-0">
+              <h3 className="text-[14px] sm:text-[17px] font-semibold text-ink">Recent Job Mapping</h3>
+              {selectedMapJob && (
+                <span className="rounded-md bg-primary-50 px-2 py-0.5 text-[11px] font-mono font-semibold text-primary truncate max-w-[170px]">
+                  {selectedMapJob.job_id}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {selectedMapJob && (
+                <div className="inline-flex rounded-md border border-line bg-canvas/60 p-0.5 text-[10.5px] font-medium">
+                  {(["sr", "lr", "unc"] as const).map((layerKey) => (
+                    <button
+                      key={layerKey}
+                      type="button"
+                      onClick={() => setMapLayer(layerKey)}
+                      className={cn(
+                        "px-2 py-0.5 rounded transition",
+                        mapLayer === layerKey ? "bg-surface text-primary shadow-2xs font-semibold" : "text-muted hover:text-ink"
+                      )}
+                    >
+                      {layerKey.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <span className="text-[11px] sm:text-[12px] text-muted truncate max-w-[130px]">
+                {selectedMapJob ? selectedMapJob.project : selectedProject}
+              </span>
+            </div>
           </div>
           <MapCanvas
-            seed="ladakh-mtn-activity"
-            className="h-[200px] sm:h-[320px]"
-            scale="20 km"
+            seed={resolvedMapSeed}
+            coordinate={selectedMapJob?.location || rj.location}
+            className="h-[220px] sm:h-[340px]"
+            scale={selectedMapJob?.area_km2 ? `${selectedMapJob.area_km2} km² AOI` : "20 km"}
             controls
             legend={
-              <div className="rounded-md sm:rounded-lg bg-white/95 shadow-sm px-2 py-1.5 sm:px-3 sm:py-2.5 text-[10.5px] sm:text-[12px] space-y-1">
+              <div className="rounded-md sm:rounded-lg bg-white/95 shadow-sm px-2 py-1.5 sm:px-3 sm:py-2 text-[10.5px] sm:text-[12px] space-y-1">
                 {[
-                  ["Completed", "#0F8C7F"],
-                  ["Processing", "#0F8C7F"],
-                  ["Failed", "#C64545"],
-                  ["Queued", "#E0902B"],
-                ].map(([l, c]) => (
-                  <div key={l} className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full" style={{ background: c }} />
-                    <span className="text-ink-soft">{l}</span>
-                  </div>
-                ))}
+                  { key: "completed", label: "Completed", color: "#0F8C7F", count: statusCounts.completed },
+                  { key: "processing", label: "Processing", color: "#0284C7", count: statusCounts.processing },
+                  { key: "failed", label: "Failed", color: "#C64545", count: statusCounts.failed },
+                  { key: "queued", label: "Queued", color: "#E0902B", count: statusCounts.queued },
+                ].map((item) => {
+                  const enabled = visibleStatuses[item.key];
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => toggleStatusLayer(item.key)}
+                      className={cn(
+                        "w-full flex items-center justify-between gap-2.5 text-left transition",
+                        enabled ? "opacity-100" : "opacity-45 line-through"
+                      )}
+                      title={`Toggle ${item.label} overlay on map`}
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ background: item.color }} />
+                        <span className="text-ink-soft font-medium">{item.label}</span>
+                      </span>
+                      <span className="text-[10px] font-mono text-muted">{item.count}</span>
+                    </button>
+                  );
+                })}
               </div>
             }
-            overlay={<ActivityPolygons features={aoi_features} />}
+            overlay={
+              <ActivityPolygons
+                features={aoi_features}
+                selectedJobId={selectedMapJob?.job_id}
+                visibleStatuses={visibleStatuses}
+                onSelectJob={setSelectedMapJobId}
+              />
+            }
           />
         </Card>
 
         <Card className="p-2.5 sm:p-5">
           <div className="flex items-center justify-between mb-2.5 sm:mb-4">
-            <h3 className="text-[14px] sm:text-[17px] font-semibold">Recent Jobs</h3>
+            <div>
+              <h3 className="text-[14px] sm:text-[17px] font-semibold">Recent Jobs</h3>
+              {recent_jobs.length > 0 && (
+                <p className="text-[11px] text-muted">Click any row to map its satellite image &amp; AOI overlay</p>
+              )}
+            </div>
             <Link href="/queue" className="inline-flex items-center gap-1 text-primary text-[12px] sm:text-[13.5px] font-medium">
               View All <ArrowRight size={13} />
             </Link>
@@ -254,7 +381,7 @@ export default function DashboardPage() {
                   <th className="pb-2 font-medium">Job ID</th>
                   <th className="pb-2 font-medium">Project</th>
                   <th className="pb-2 font-medium">Status</th>
-                  <th className="pb-2 font-medium">Gain</th>
+                  <th className="pb-2 font-medium text-right">Gain</th>
                 </tr>
               </thead>
               <tbody>
@@ -265,18 +392,44 @@ export default function DashboardPage() {
                     </td>
                   </tr>
                 ) : (
-                  recent_jobs.map((j) => (
-                    <tr key={j.job_id} className="border-b border-line last:border-0 hover:bg-canvas/50 transition">
-                      <td className="py-2 font-medium text-ink whitespace-nowrap">
-                        <Link href={`/comparison?job=${j.job_id}`} className="text-primary hover:underline font-mono text-[11.5px] sm:text-[13px]">
-                          {j.job_id}
-                        </Link>
-                      </td>
-                      <td className="py-2 text-ink-soft truncate max-w-[120px]">{j.project}</td>
-                      <td className="py-2"><StatusBadge status={j.status} plain /></td>
-                      <td className="py-2 text-ink-soft whitespace-nowrap">{j.resolution_gain}</td>
-                    </tr>
-                  ))
+                  recent_jobs.map((j) => {
+                    const isSelected = selectedMapJob?.job_id === j.job_id;
+                    return (
+                      <tr
+                        key={j.job_id}
+                        onClick={() => setSelectedMapJobId(j.job_id)}
+                        className={cn(
+                          "border-b border-line last:border-0 cursor-pointer transition",
+                          isSelected ? "bg-primary-50/70" : "hover:bg-canvas/50"
+                        )}
+                      >
+                        <td className="py-2.5 px-1.5 font-medium text-ink whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={cn(
+                                "h-2 w-2 rounded-full shrink-0",
+                                isSelected ? "bg-primary" : "bg-transparent"
+                              )}
+                            />
+                            <span className="font-mono text-[11.5px] sm:text-[13px] text-ink">{j.job_id}</span>
+                          </div>
+                        </td>
+                        <td className="py-2.5 text-ink-soft truncate max-w-[130px]">{j.project}</td>
+                        <td className="py-2.5"><StatusBadge status={j.status} plain /></td>
+                        <td className="py-2.5 px-1 text-right whitespace-nowrap">
+                          <span className="text-ink-soft mr-2">{j.resolution_gain}</span>
+                          <Link
+                            href={`/comparison?job=${encodeURIComponent(j.job_id)}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center text-primary hover:underline text-[11.5px] font-medium"
+                            title="Open in Comparison Viewer"
+                          >
+                            Compare
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -308,21 +461,30 @@ function Kpi({
   );
 }
 
-function StorageKpi({ used, total }: { used: number; total: number }) {
+function StorageKpi({ stats }: { stats: any }) {
+  const usedGb = stats.storage_used_gb ?? Math.round((stats.storage_used_tb || 0) * 1024);
+  const totalGb = stats.storage_total_gb ?? Math.round((stats.storage_total_tb || 0.2) * 1024);
+  const usedPct = stats.storage_used_pct ?? Math.min(100, Math.round((usedGb / Math.max(1, totalGb)) * 100));
+  const usedDisplay = usedGb >= 1000 ? `${(usedGb / 1024).toFixed(2)} TB` : `${usedGb.toFixed(1)} GB`;
+  const totalDisplay = totalGb >= 1000 ? `${(totalGb / 1024).toFixed(2)} TB` : `${totalGb.toFixed(0)} GB`;
+  const drivesHint = Array.isArray(stats.drives)
+    ? stats.drives.map((d: any) => `${d.drive} ${d.used_gb}/${d.total_gb} GB`).join(" · ")
+    : "Live PC Storage";
+
   return (
     <Card className="p-2 sm:p-4 h-full">
-      <div className="flex items-start justify-between gap-1">
+      <div className="flex items-start justify-between gap-1" title={drivesHint}>
         <div className="min-w-0 flex-1">
-          <div className="text-[11px] sm:text-[13px] text-muted truncate">Storage</div>
-          <div className="text-[18px] sm:text-[30px] font-semibold text-ink leading-tight mt-0.5 sm:mt-1">{used} TB</div>
-          <div className="text-[10px] sm:text-[12.5px] text-muted mt-0.5 truncate">of {total} TB</div>
+          <div className="text-[11px] sm:text-[13px] text-muted truncate">PC Storage</div>
+          <div className="text-[18px] sm:text-[26px] font-semibold text-ink leading-tight mt-0.5 sm:mt-1">{usedDisplay}</div>
+          <div className="text-[10px] sm:text-[12px] text-muted mt-0.5 truncate">of {totalDisplay} ({usedPct}%)</div>
         </div>
         <div className="h-7 w-7 sm:h-11 sm:w-11 rounded-md sm:rounded-xl bg-canvas grid place-items-center shrink-0">
           <Database size={15} className="text-ink-soft sm:hidden" />
           <Database size={22} className="text-ink-soft hidden sm:block" />
         </div>
       </div>
-      <ProgressBar value={(used / total) * 100} tone="primary" className="mt-1.5 sm:mt-3" />
+      <ProgressBar value={usedPct} tone={usedPct > 90 ? "primary" : "teal"} className="mt-1.5 sm:mt-3" />
     </Card>
   );
 }
@@ -390,40 +552,132 @@ function StatusTile({ title, status, statusColor, check, children }: { title: st
   );
 }
 
+function normalizeMapStatus(status: string): "completed" | "processing" | "failed" | "queued" {
+  const s = (status || "").toLowerCase();
+  if (s === "completed" || s === "done") return "completed";
+  if (s === "failed") return "failed";
+  if (["processing", "preprocessing", "inference", "postprocessing", "validation"].includes(s)) return "processing";
+  return "queued";
+}
+
 function ActivityPolygons({
   features = [],
+  selectedJobId,
+  visibleStatuses = { completed: true, processing: true, failed: true, queued: true },
+  onSelectJob,
 }: {
-  features?: Array<{ job_id: string; status: string; aoi_coordinates: number[][] }>;
+  features?: Array<{ job_id: string; project?: string; status: string; aoi_coordinates: number[][] }>;
+  selectedJobId?: string;
+  visibleStatuses?: Record<string, boolean>;
+  onSelectJob?: (jobId: string) => void;
 }) {
   if (!features.length) return null;
-  const polys = features.slice(0, 6).map((f, idx) => {
-    const color =
-      f.status === "failed" ? "#C64545" : f.status === "queued" ? "#E0902B" : "#0F8C7F";
-    const coords = f.aoi_coordinates;
+
+  const visibleFeatures = features.filter((f) => visibleStatuses[normalizeMapStatus(f.status)] !== false);
+  const colorMap: Record<string, string> = {
+    completed: "#0F8C7F",
+    processing: "#0284C7",
+    failed: "#C64545",
+    queued: "#E0902B",
+  };
+
+  // Compute bounding box around selected job (or all visible jobs) for clean spatial alignment
+  const selectedFeat = visibleFeatures.find((f) => f.job_id === selectedJobId);
+  const allPts = visibleFeatures.flatMap((f) => f.aoi_coordinates || []);
+  const lats = allPts.map((c) => c[0]).filter((v) => Number.isFinite(v));
+  const lngs = allPts.map((c) => c[1]).filter((v) => Number.isFinite(v));
+  const globalMinLat = lats.length ? Math.min(...lats) : 34.0;
+  const globalMaxLat = lats.length ? Math.max(...lats) : 34.5;
+  const globalMinLng = lngs.length ? Math.min(...lngs) : 77.0;
+  const globalMaxLng = lngs.length ? Math.max(...lngs) : 78.0;
+  const latSpan = Math.max(0.05, globalMaxLat - globalMinLat);
+  const lngSpan = Math.max(0.05, globalMaxLng - globalMinLng);
+
+  const polys = visibleFeatures.map((f, idx) => {
+    const normStatus = normalizeMapStatus(f.status);
+    const color = colorMap[normStatus] || "#E0902B";
+    const isSelected = f.job_id === selectedJobId;
+    const coords = f.aoi_coordinates || [];
+
     if (coords.length >= 3) {
-      const lats = coords.map((c) => c[0]);
-      const lngs = coords.map((c) => c[1]);
-      const minLat = Math.min(...lats);
-      const maxLat = Math.max(...lats) || minLat + 0.01;
-      const minLng = Math.min(...lngs);
-      const maxLng = Math.max(...lngs) || minLng + 0.01;
-      const offsetX = 16 + (idx % 3) * 26;
-      const offsetY = 24 + Math.floor(idx / 3) * 32;
-      const pts = coords
-        .map(([lat, lng]) => {
-          const x = offsetX + ((lng - minLng) / Math.max(0.001, maxLng - minLng)) * 20;
-          const y = offsetY + (1 - (lat - minLat) / Math.max(0.001, maxLat - minLat)) * 20;
-          return `${x.toFixed(1)},${y.toFixed(1)}`;
-        })
-        .join(" ");
-      return { pts, c: color };
+      // If a single job is selected & only 1 span or identical AOI, spread cleanly without losing selected focus
+      const centerShiftX = latSpan <= 0.06 && lngSpan <= 0.06 && !isSelected ? ((idx % 4) - 1.5) * 14 : 0;
+      const centerShiftY = latSpan <= 0.06 && lngSpan <= 0.06 && !isSelected ? (Math.floor(idx / 4) - 0.5) * 16 : 0;
+
+      const projected = coords.map(([lat, lng]) => {
+        const x = 18 + ((lng - globalMinLng) / lngSpan) * 64 + centerShiftX;
+        const y = 20 + (1 - (lat - globalMinLat) / latSpan) * 60 + centerShiftY;
+        return [Math.max(4, Math.min(96, x)), Math.max(6, Math.min(94, y))];
+      });
+      const cx = projected.reduce((a, p) => a + p[0], 0) / projected.length;
+      const cy = projected.reduce((a, p) => a + p[1], 0) / projected.length;
+      return {
+        job_id: f.job_id,
+        statusLabel: normStatus,
+        pts: projected.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" "),
+        cx,
+        cy,
+        c: color,
+        isSelected,
+      };
     }
-    return { pts: `${18 + idx * 12},36 ${28 + idx * 12},32 ${32 + idx * 12},46 ${20 + idx * 12},48`, c: color };
+
+    const cx = 25 + (idx % 4) * 16;
+    const cy = 32 + Math.floor(idx / 4) * 20;
+    return {
+      job_id: f.job_id,
+      statusLabel: normStatus,
+      pts: `${cx - 5},${cy - 5} ${cx + 5},${cy - 5} ${cx + 5},${cy + 5} ${cx - 5},${cy + 5}`,
+      cx,
+      cy,
+      c: color,
+      isSelected,
+    };
   });
+
+  // Render unselected overlays first, selected overlay cleanly on top
+  polys.sort((a, b) => Number(a.isSelected) - Number(b.isSelected));
+
   return (
-    <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 h-full w-full">
-      {polys.map((p, i) => (
-        <polygon key={i} points={p.pts} fill={p.c} fillOpacity={0.28} stroke={p.c} strokeWidth={0.7} />
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 z-10 h-full w-full">
+      {polys.map((p) => (
+        <g
+          key={p.job_id}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectJob?.(p.job_id);
+          }}
+          className="cursor-pointer"
+        >
+          <polygon
+            points={p.pts}
+            fill={p.c}
+            fillOpacity={p.isSelected ? 0.34 : 0.2}
+            stroke={p.isSelected ? "#FFFFFF" : p.c}
+            strokeWidth={p.isSelected ? 1.2 : 0.7}
+          />
+          {p.isSelected && (
+            <polygon
+              points={p.pts}
+              fill="none"
+              stroke={p.c}
+              strokeWidth={0.75}
+              strokeDasharray="2 1"
+            />
+          )}
+          <circle cx={p.cx} cy={p.cy} r={p.isSelected ? 1.8 : 1.2} fill={p.c} stroke="#FFFFFF" strokeWidth={0.5} />
+          <text
+            x={p.cx}
+            y={Math.max(8, p.cy - 2.6)}
+            textAnchor="middle"
+            fill="#FFFFFF"
+            fontSize={p.isSelected ? "3.2" : "2.4"}
+            fontWeight={p.isSelected ? "700" : "500"}
+            style={{ paintOrder: "stroke", stroke: "rgba(0,0,0,0.75)", strokeWidth: "0.7px" }}
+          >
+            {selectedFeat && p.isSelected ? `${p.job_id.slice(0, 16)} (${p.statusLabel})` : p.job_id.slice(-4)}
+          </text>
+        </g>
       ))}
     </svg>
   );

@@ -16,6 +16,7 @@ from app.core.auth import Principal, get_current_principal, owner_key
 from app.core.dependencies import get_db
 from app.db.models import Job
 from app.services import notification_service
+from app.services.host_telemetry import host_memory_gb, host_storage_stats
 from app.services.providers import get_inference_status
 
 logger = logging.getLogger(__name__)
@@ -30,50 +31,13 @@ _CLUSTER_STATE: Dict[str, Any] = {
 
 
 def _host_memory_gb() -> tuple[float, float]:
-    """Return (used_gb, total_gb) for host physical RAM without extra psutil dependency."""
-    try:
-        if os.name == "nt":
-            import ctypes
-
-            class MEMORYSTATUSEX(ctypes.Structure):
-                _fields_ = [
-                    ("dwLength", ctypes.c_ulong),
-                    ("dwMemoryLoad", ctypes.c_ulong),
-                    ("ullTotalPhys", ctypes.c_ulonglong),
-                    ("ullAvailPhys", ctypes.c_ulonglong),
-                    ("ullTotalPageFile", ctypes.c_ulonglong),
-                    ("ullAvailPageFile", ctypes.c_ulonglong),
-                    ("ullTotalVirtual", ctypes.c_ulonglong),
-                    ("ullAvailVirtual", ctypes.c_ulonglong),
-                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
-                ]
-
-            mem = MEMORYSTATUSEX()
-            mem.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
-            total_gb = mem.ullTotalPhys / (1024 ** 3)
-            used_gb = (mem.ullTotalPhys - mem.ullAvailPhys) / (1024 ** 3)
-            return round(used_gb, 2), round(total_gb, 2)
-
-        with open("/proc/meminfo", "r", encoding="utf-8") as f:
-            info = {}
-            for line in f:
-                parts = line.split(":")
-                if len(parts) == 2:
-                    info[parts[0].strip()] = int(parts[1].strip().split()[0])
-            total_kb = info.get("MemTotal", 8 * 1024 * 1024)
-            avail_kb = info.get("MemAvailable", info.get("MemFree", 4 * 1024 * 1024))
-            return round((total_kb - avail_kb) / (1024 ** 2), 2), round(total_kb / (1024 ** 2), 2)
-    except Exception:
-        return 4.0, 16.0
+    used_gb, total_gb, _ = host_memory_gb()
+    return used_gb, total_gb
 
 
 def _host_disk_gb() -> tuple[float, float]:
-    try:
-        usage = shutil.disk_usage(".")
-        return round(usage.used / (1024 ** 3), 2), round(usage.total / (1024 ** 3), 2)
-    except Exception:
-        return 20.0, 100.0
+    disk = host_storage_stats(".")
+    return float(disk["used_gb"]), float(disk["total_gb"])
 
 
 def _uptime_str() -> str:

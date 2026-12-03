@@ -295,3 +295,60 @@ def test_profile_password_workspace_ssrf_and_export_zip(isolated_env):
         json={"email": "alice@ntro.gov.in", "password": "NewPassword!123"},
     )
     assert blocked_login.status_code == 403
+
+
+def test_dashboard_live_pc_telemetry_and_recent_job_mapping(
+    isolated_env, monkeypatch: pytest.MonkeyPatch
+):
+    env = isolated_env
+
+    async def _noop_enqueue(db, job_id, background_tasks=None):
+        return True, ""
+
+    monkeypatch.setattr(JobService, "enqueue_job", staticmethod(_noop_enqueue))
+
+    # Alice creates a job; Bob still sees 0 jobs in his own ID-isolated dashboard
+    sub = env.client.post(
+        "/api/v1/jobs",
+        headers=env.alice_headers,
+        json={
+            "project": "Ladakh Mapping Test",
+            "job_name": "Map AOI 01",
+            "satellite_source": "sentinel-2",
+            "model": "cnn",
+            "target_resolution_m": 2.5,
+            "location": "34.2345° N, 77.5612° E",
+        },
+    )
+    assert sub.status_code in (200, 201, 202), sub.text
+    job_id = sub.json()["job_id"]
+    assert env.client.post(f"/api/v1/jobs/{job_id}/simulate-complete", headers=env.alice_headers).status_code == 200
+
+    dash_alice = env.client.get("/api/v1/dashboard", headers=env.alice_headers).json()
+    assert dash_alice["stats"]["storage_total_gb"] > 0
+    assert dash_alice["stats"]["storage_used_gb"] >= 0
+    assert len(dash_alice["stats"]["drives"]) >= 1
+    assert dash_alice["system_status"]["host"]["ram_total_gb"] > 0
+    assert dash_alice["system_status"]["host"]["cpu_cores"] >= 1
+    assert any(j["job_id"] == job_id and j["sr_thumb"] for j in dash_alice["recent_jobs"])
+    assert any(f["job_id"] == job_id and len(f["aoi_coordinates"]) >= 3 for f in dash_alice["aoi_features"])
+
+    dash_bob = env.client.get("/api/v1/dashboard", headers=env.bob_headers).json()
+    assert dash_bob["stats"]["total_jobs"] == 0
+    assert dash_bob["recent_jobs"] == []
+
+    # Two-layer project delete verification: wrong confirm_name rejected (400), exact name cascades cleanly
+    projs = env.client.get("/api/v1/projects", headers=env.alice_headers).json()["projects"]
+    target_proj = next(p for p in projs if p["name"] == "Ladakh Mapping Test")
+    bad_del = env.client.delete(
+        f"/api/v1/projects/{target_proj['id']}?confirm_name=WrongName",
+        headers=env.alice_headers,
+    )
+    assert bad_del.status_code == 400
+    good_del = env.client.delete(
+        f"/api/v1/projects/{target_proj['id']}?confirm_name=Ladakh%20Mapping%20Test",
+        headers=env.alice_headers,
+    )
+    assert good_del.status_code == 200
+    assert good_del.json()["deleted_jobs"] >= 1
+    assert env.client.get(f"/api/v1/jobs/{job_id}", headers=env.alice_headers).status_code == 404

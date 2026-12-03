@@ -124,8 +124,13 @@ export const api = {
   createProject: (body: { name: string; category: string; description?: string; total_area_km2?: number }) =>
     get<import("./types").Project>("/projects", { method: "POST", body: JSON.stringify(body) }),
 
-  deleteProject: (projectId: string) =>
-    get<{ status: string }>(`/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" }),
+  deleteProject: (projectId: string, confirmName?: string) => {
+    const qs = confirmName ? `?confirm_name=${encodeURIComponent(confirmName)}` : "";
+    return get<{ status: string; deleted_jobs?: number; message?: string }>(
+      `/projects/${encodeURIComponent(projectId)}${qs}`,
+      { method: "DELETE" }
+    );
+  },
 
   getMlStatus: () => get<Record<string, unknown>>("/ml/status"),
 
