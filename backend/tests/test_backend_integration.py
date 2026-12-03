@@ -16,6 +16,7 @@ from app.core.config import settings
 from app.repository.storage import StorageRepository, object_storage
 from app.services.job_service import JobService
 from app.services.orchestrator import Orchestrator
+from app.services.preprocessing import MockPreprocessingService
 
 
 class TestBackendIntegration(unittest.TestCase):
@@ -69,17 +70,20 @@ class TestBackendIntegration(unittest.TestCase):
         original_update = StorageRepository.update_job
         original_read = object_storage.read_object
         original_write = object_storage.write_object
+        orig_pre = sys.modules[Orchestrator.__module__].get_preprocessing_service
         try:
             StorageRepository.get_job = staticmethod(fake_get)
             StorageRepository.update_job = staticmethod(fake_update)
             object_storage.read_object = lambda job_id, key: b"mock-input"
             object_storage.write_object = lambda job_id, key, data: stored.__setitem__(key, data)
+            sys.modules[Orchestrator.__module__].get_preprocessing_service = lambda: MockPreprocessingService()
             asyncio.run(Orchestrator.run_pipeline(None, job.id))
         finally:
             StorageRepository.get_job = original_get
             StorageRepository.update_job = original_update
             object_storage.read_object = original_read
             object_storage.write_object = original_write
+            sys.modules[Orchestrator.__module__].get_preprocessing_service = orig_pre
 
         expected = {
             "output/enhanced.tif",
