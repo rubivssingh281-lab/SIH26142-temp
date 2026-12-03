@@ -1,20 +1,27 @@
 import os
 import json
 from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.auth import Principal, get_current_principal
 from app.core.errors import APIError
-from app.repository.storage import StorageRepository, object_storage
+from app.repository.storage import StorageRepository, object_storage, user_owns_job
 from app.core.dependencies import get_db
 
 router = APIRouter()
 
 @router.get("/jobs/{job_id}/results")
-async def get_results(job_id: str, db: AsyncSession = Depends(get_db)):
+async def get_results(
+    job_id: str,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
     job = await StorageRepository.get_job(db, job_id)
     if not job:
         raise APIError(404, "not_found", "Job not found")
-        
+    if not user_owns_job(job, principal):
+        raise APIError(403, "forbidden", "You do not have access to this job")
+
     if job.status != "done":
         raise APIError(409, "not_ready", "Job is not finished yet")
 
@@ -44,13 +51,20 @@ async def get_results(job_id: str, db: AsyncSession = Depends(get_db)):
     }
 
 @router.get("/jobs/{job_id}/tiles/{layer}")
-async def get_tile(job_id: str, layer: str, db: AsyncSession = Depends(get_db)):
+async def get_tile(
+    job_id: str,
+    layer: str,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
     if layer not in ["original", "enhanced", "uncertainty"]:
         raise APIError(400, "invalid_layer", f"Unknown layer: {layer}")
         
     job = await StorageRepository.get_job(db, job_id)
     if not job:
         raise APIError(404, "not_found", "Job not found")
+    if not user_owns_job(job, principal):
+        raise APIError(403, "forbidden", "You do not have access to this job")
         
     if job.status != "done":
         raise APIError(409, "not_ready", "Job is not finished yet")
@@ -73,19 +87,35 @@ async def get_tile(job_id: str, layer: str, db: AsyncSession = Depends(get_db)):
 
     if url:
         return RedirectResponse(url=url)
-    
+
+    normalized_key = key.replace(f"{job_id}/", "")
+    tile_bytes = object_storage.read_object(job_id, normalized_key) or object_storage.read_object(job_id, key)
+    if tile_bytes:
+        media_type = "image/png" if normalized_key.endswith(".png") else "application/octet-stream"
+        return Response(content=tile_bytes, media_type=media_type)
+
     raise APIError(404, "not_found", "Tile not found")
 
 @router.get("/jobs/{job_id}/uncertainty")
-async def get_uncertainty(job_id: str, db: AsyncSession = Depends(get_db)):
-    return await get_tile(job_id, "uncertainty", db)
+async def get_uncertainty(
+    job_id: str,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    return await get_tile(job_id, "uncertainty", principal=principal, db=db)
 
 @router.get("/jobs/{job_id}/metrics")
-async def get_metrics(job_id: str, db: AsyncSession = Depends(get_db)):
+async def get_metrics(
+    job_id: str,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
     job = await StorageRepository.get_job(db, job_id)
     if not job:
         raise APIError(404, "not_found", "Job not found")
-        
+    if not user_owns_job(job, principal):
+        raise APIError(403, "forbidden", "You do not have access to this job")
+
     if job.status != "done":
         raise APIError(409, "not_ready", "Job is not finished yet")
         
@@ -97,7 +127,12 @@ async def get_metrics(job_id: str, db: AsyncSession = Depends(get_db)):
     return json.loads(metrics_bytes.decode('utf-8'))
 
 @router.get("/jobs/{job_id}/applications/{app_type}")
-async def get_application(job_id: str, app_type: str, db: AsyncSession = Depends(get_db)):
+async def get_application(
+    job_id: str,
+    app_type: str,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
     valid_apps = ["agriculture", "urban", "disaster"]
     if app_type not in valid_apps:
         raise APIError(400, "invalid_application", f"Must be one of {valid_apps}")
@@ -105,6 +140,8 @@ async def get_application(job_id: str, app_type: str, db: AsyncSession = Depends
     job = await StorageRepository.get_job(db, job_id)
     if not job:
         raise APIError(404, "not_found", "Job not found")
+    if not user_owns_job(job, principal):
+        raise APIError(403, "forbidden", "You do not have access to this job")
         
     if job.status != "done":
         raise APIError(409, "not_ready", "Job is not finished yet")

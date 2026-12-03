@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import datetime
 import logging
@@ -7,11 +9,12 @@ from typing import Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.auth import Principal, get_current_principal
+from app.core.auth import Principal, get_current_principal, owner_key
 from app.db.session import get_db
 from app.db.models import User, OTPRecord, OTP
 from app.schemas.auth import (
@@ -25,6 +28,7 @@ from app.schemas.auth import (
     UserResponse,
     AuthResponse,
 )
+from app.services import notification_service
 from app.utils.security import (
     get_password_hash,
     verify_password,
@@ -53,6 +57,18 @@ def _format_user_response(user: User) -> dict:
         "role": user.role or "Analyst",
         "organization": user.organization or "NTRO — Imagery Analysis",
         "default_jurisdiction": user.default_jurisdiction or "INDIA",
+        "phone": getattr(user, "phone", None) or "",
+        "department": getattr(user, "department", None) or "Satellite Observation & Analysis",
+        "employee_id": getattr(user, "employee_id", None) or f"GEO-{str(user.id)[:6].upper()}",
+        "clearance_level": getattr(user, "clearance_level", None) or "Level 3 - Confidential",
+        "region": getattr(user, "region", None) or "New Delhi, India",
+        "photoURL": getattr(user, "avatar_url", None) or None,
+        "avatar_url": getattr(user, "avatar_url", None) or None,
+        "darkMode": bool(getattr(user, "dark_mode", False)),
+        "emailDigest": getattr(user, "email_digest", None) or "Daily",
+        "landingPage": getattr(user, "landing_page", None) or "Dashboard",
+        "timezone": getattr(user, "timezone", None) or "(GMT+05:30) Asia/Kolkata (IST)",
+        "two_factor_enabled": bool(getattr(user, "two_factor_enabled", False)),
     }
 
 # ---------------------------------------------------------------------------
@@ -245,6 +261,9 @@ async def login(user_in: UserLogin, db: AsyncSession = Depends(get_db)):
 
     if not user or not user.hashed_password or not verify_password(user_in.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="Incorrect email or password")
+
+    if user.is_active is False:
+        raise HTTPException(status_code=403, detail="This account has been deactivated. Contact administrator.")
 
     if not user.is_verified:
         # User registered but has not verified email OTP yet
@@ -527,3 +546,215 @@ async def get_current_user_profile(
         "organization": principal.org_id or "NTRO",
         "is_authenticated": True
     }
+
+
+class ProfileUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    role: Optional[str] = None
+    department: Optional[str] = None
+    phone: Optional[str] = None
+    organization: Optional[str] = None
+    employee_id: Optional[str] = None
+    clearance_level: Optional[str] = None
+    region: Optional[str] = None
+    photoURL: Optional[str] = None
+    avatar_url: Optional[str] = None
+    darkMode: Optional[bool] = None
+    emailDigest: Optional[str] = None
+    landingPage: Optional[str] = None
+    timezone: Optional[str] = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8)
+
+
+class DeactivateAccountRequest(BaseModel):
+    confirmation: str
+
+
+class PhoneOtpSendRequest(BaseModel):
+    phone: str = Field(min_length=6)
+
+
+class PhoneOtpVerifyRequest(BaseModel):
+    phone: str = Field(min_length=6)
+    otp: str = Field(min_length=6, max_length=6)
+
+
+async def _get_authenticated_user(principal: Principal, db: AsyncSession) -> User:
+    if not principal.subject or principal.subject == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication required")
+    email = _normalize_email(principal.subject)
+    res = await db.execute(select(User).where(User.email == email))
+    user = res.scalars().first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found")
+    return user
+
+
+@router.put("/profile", response_model=dict)
+@router.patch("/profile", response_model=dict)
+async def update_user_profile(
+    payload: ProfileUpdateRequest,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    user = await _get_authenticated_user(principal, db)
+    if payload.name is not None and payload.name.strip():
+        clean_name = payload.name.strip()
+        user.name = clean_name
+        user.first_name = clean_name.split(" ")[0]
+        user.last_name = " ".join(clean_name.split(" ")[1:])
+    if payload.role is not None:
+        user.role = payload.role.strip() or user.role
+    if payload.department is not None:
+        user.department = payload.department.strip()
+    if payload.phone is not None:
+        user.phone = payload.phone.strip()
+    if payload.organization is not None:
+        user.organization = payload.organization.strip() or user.organization
+    if payload.employee_id is not None:
+        user.employee_id = payload.employee_id.strip()
+    if payload.clearance_level is not None:
+        user.clearance_level = payload.clearance_level.strip()
+    if payload.region is not None:
+        user.region = payload.region.strip()
+    avatar = payload.avatar_url if payload.avatar_url is not None else payload.photoURL
+    if avatar is not None:
+        user.avatar_url = avatar if avatar else None
+    if payload.darkMode is not None:
+        user.dark_mode = bool(payload.darkMode)
+    if payload.emailDigest is not None:
+        user.email_digest = payload.emailDigest
+    if payload.landingPage is not None:
+        user.landing_page = payload.landingPage
+    if payload.timezone is not None:
+        user.timezone = payload.timezone
+
+    await db.commit()
+    await db.refresh(user)
+    await notification_service.create_notification(
+        db,
+        owner_id=owner_key(principal),
+        org_id=principal.org_id,
+        notif_type="success",
+        title="Profile Settings Updated",
+        message=f"Updated account profile for {user.name or user.email}.",
+        href="/settings?tab=account",
+        tag="Account",
+    )
+    return {"status": "ok", "user": _format_user_response(user)}
+
+
+@router.post("/change-password", response_model=dict)
+async def change_password(
+    payload: ChangePasswordRequest,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    user = await _get_authenticated_user(principal, db)
+    if not user.hashed_password or not verify_password(payload.current_password, user.hashed_password):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    user.hashed_password = get_password_hash(payload.new_password)
+    await db.commit()
+    await notification_service.create_notification(
+        db,
+        owner_id=owner_key(principal),
+        org_id=principal.org_id,
+        notif_type="system",
+        title="Password Changed",
+        message="Your account password was updated in PostgreSQL.",
+        href="/settings?tab=security",
+        tag="Security",
+    )
+    return {"status": "ok", "message": "Password changed successfully."}
+
+
+@router.post("/deactivate", response_model=dict)
+async def deactivate_account(
+    payload: DeactivateAccountRequest,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    if payload.confirmation.strip().upper() != "DEACTIVATE":
+        raise HTTPException(status_code=400, detail='Type "DEACTIVATE" to confirm account deactivation')
+    user = await _get_authenticated_user(principal, db)
+    user.is_active = False
+    await db.commit()
+    await notification_service.create_notification(
+        db,
+        owner_id=owner_key(principal),
+        org_id=principal.org_id,
+        notif_type="alert",
+        title="Account Deactivated",
+        message=f"Operator account {user.email} has been deactivated.",
+        href="/auth",
+        tag="Security",
+    )
+    return {"status": "ok", "message": "Account deactivated."}
+
+
+@router.post("/phone/send-otp", response_model=dict)
+async def send_phone_otp(
+    payload: PhoneOtpSendRequest,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    user = await _get_authenticated_user(principal, db)
+    clean_phone = payload.phone.strip()
+    key = f"phone:{user.email}:{clean_phone}"
+    code = f"{random.randint(100000, 999999):06d}"
+    expires_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=10)
+    await db.execute(delete(OTPRecord).where(OTPRecord.email == key))
+    db.add(OTPRecord(email=key, otp_code=code, expires_at=expires_at))
+    await db.commit()
+
+    # Best-effort email copy so user can inspect verification code even without external SMS gateway
+    try:
+        await asyncio.to_thread(send_styled_otp_email, user.email, code, "phone verification")
+    except Exception:
+        pass
+
+    await notification_service.create_notification(
+        db,
+        owner_id=owner_key(principal),
+        org_id=principal.org_id,
+        notif_type="info",
+        title="Phone Verification Code Sent",
+        message=f"6-digit verification code issued for {clean_phone} (backup sent to {user.email}).",
+        href="/settings?tab=account",
+        tag="2FA",
+    )
+    resp: dict = {"status": "ok", "phone": clean_phone, "message": f"Verification code sent (check {user.email} backup)."}
+    if settings.ENVIRONMENT == "dev":
+        resp["dev_otp"] = code
+    return resp
+
+
+@router.post("/phone/verify-otp", response_model=dict)
+async def verify_phone_otp(
+    payload: PhoneOtpVerifyRequest,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    user = await _get_authenticated_user(principal, db)
+    clean_phone = payload.phone.strip()
+    key = f"phone:{user.email}:{clean_phone}"
+    now = datetime.datetime.now(datetime.timezone.utc)
+    res = await db.execute(
+        select(OTPRecord).where(OTPRecord.email == key, OTPRecord.otp_code == payload.otp.strip())
+    )
+    rec = res.scalars().first()
+    if not rec:
+        raise HTTPException(status_code=400, detail="Invalid or expired verification code")
+    exp = rec.expires_at if rec.expires_at.tzinfo else rec.expires_at.replace(tzinfo=datetime.timezone.utc)
+    if exp < now:
+        raise HTTPException(status_code=400, detail="Verification code expired")
+
+    await db.execute(delete(OTPRecord).where(OTPRecord.email == key))
+    user.phone = clean_phone
+    await db.commit()
+    await db.refresh(user)
+    return {"status": "ok", "phone": clean_phone, "user": _format_user_response(user)}

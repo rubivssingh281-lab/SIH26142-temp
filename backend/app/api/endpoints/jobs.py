@@ -1,29 +1,36 @@
-import random
-import math
-import datetime
+from __future__ import annotations
+
 import asyncio
+import datetime
 import logging
-from datetime import date
+import random
 from typing import Optional
-from fastapi import APIRouter, Request, UploadFile, File, Query, Depends, HTTPException
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
 from pydantic import BaseModel
-from app.schemas import NewJobEstimate, JobStatus
-from app.services.job_service import JobService
-from app.services import data_service
-from app.services.email_service import send_job_notification_email
-from app.api.endpoints.notifications import add_in_app_notification
-from app.repository.storage import StorageRepository, object_storage
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.auth import Principal, get_current_principal, owner_key
 from app.core.config import settings
-from app.core.auth import current_principal
-from app.core.errors import APIError
 from app.core.dependencies import get_db
-from app.db.models import Job
+from app.core.errors import APIError
+from app.db.models import Job, JobStage
+from app.repository.storage import StorageRepository, object_storage, user_owns_job
+from app.schemas import NewJobEstimate
+from app.services import notification_service
+from app.services.email_service import send_job_notification_email
+from app.services.job_service import (
+    JobService,
+    ensure_project_exists,
+    synthesize_aoi_geotiff,
+)
+from app.services.orchestrator import Orchestrator
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
 
 @router.post("/jobs/estimate", response_model=NewJobEstimate)
 async def estimate(body: dict):
@@ -32,12 +39,20 @@ async def estimate(body: dict):
     return {
         "area_km2": round(area, 2),
         "estimated_time": f"{minutes // 60}h {minutes % 60:02d}m",
-        "estimated_storage_gb": round(area * 3.85, 1)
+        "estimated_storage_gb": round(area * 3.85, 1),
     }
 
+
 @router.post("/jobs", status_code=201)
-async def submit_job(request: Request, db: AsyncSession = Depends(get_db)):
+async def submit_job(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
     content_type = request.headers.get("content-type", "")
+    user_owner = owner_key(principal)
+    user_email = principal.subject if "@" in principal.subject else settings.SMTP_FROM_EMAIL
 
     # Branch 1: Multipart file upload (GeoTIFF)
     if "multipart/form-data" in content_type:
@@ -58,8 +73,20 @@ async def submit_job(request: Request, db: AsyncSession = Depends(get_db)):
                 raise APIError(413, "oversized", "Uploaded file exceeds the maximum allowed size")
 
         file_bytes = b"".join(chunks)
+        project_name = str(form.get("project") or "Custom GeoTIFF Uploads")
+        model_choice = str(form.get("model") or "cnn").lower()
+        auto_run = str(form.get("auto_run") or "false").lower() == "true"
+
         try:
-            job_id = await JobService.create_job(db, file.filename, file_bytes)
+            job_id = await JobService.create_job(
+                db,
+                file.filename,
+                file_bytes,
+                owner_id=user_owner,
+                org_id=principal.org_id,
+                project_name=project_name,
+                model=model_choice,
+            )
         except ValueError as e:
             if str(e) == "corrupt_file":
                 raise APIError(400, "corrupt_file", "Uploaded file must be a valid GeoTIFF (.tif or .tiff)")
@@ -69,34 +96,36 @@ async def submit_job(request: Request, db: AsyncSession = Depends(get_db)):
                 raise APIError(400, "missing_bands", "Uploaded raster contains too many bands")
             raise APIError(500, "internal_error", str(e))
 
-        # Dispatch SMTP notification
+        if auto_run:
+            await JobService.enqueue_job(db, job_id, background_tasks=background_tasks)
+
         job_info = {
             "job_id": job_id,
-            "project": "Custom GeoTIFF Upload",
+            "project": project_name,
             "resolution_gain": "4x (10m → 2.5m)",
-            "model": "TerraSharp v2.1 (GAN)",
-            "compute_node": "GPU-Node-01 (NVIDIA A100)",
+            "model": f"GeoSRNet ({model_choice.upper()})",
+            "compute_node": "Local-CPU / GeoSRNet",
         }
         try:
-            asyncio.create_task(asyncio.to_thread(send_job_notification_email, settings.SMTP_FROM_EMAIL, job_info, "queued"))
+            asyncio.create_task(asyncio.to_thread(send_job_notification_email, user_email, job_info, "queued"))
         except Exception:
             logger.exception("smtp_notification_failed_for_uploaded_job")
 
-        add_in_app_notification({
-            "id": f"notif-{job_id}",
-            "type": "info",
-            "title": f"Job {job_id} Queued",
-            "message": f"GeoTIFF {file.filename} accepted and queued for inference.",
-            "time": "Just now",
-            "read": False,
-            "href": "/queue",
-            "tag": "Processing",
-        })
+        await notification_service.create_notification(
+            db,
+            owner_id=user_owner,
+            org_id=principal.org_id,
+            notif_type="info",
+            title=f"Job {job_id} Uploaded",
+            message=f"GeoTIFF {file.filename} validated and staged under {project_name}.",
+            href="/queue",
+            tag="Upload",
+        )
 
         return {"job_id": job_id, "status": "queued"}
 
     # Branch 2: JSON payload from Frontend wizard (NewJobPayload)
-    if "application/json" not in content_type and "multipart/form-data" not in content_type:
+    if "application/json" not in content_type:
         raise RequestValidationError([{"loc": ["body"], "msg": "Field required", "type": "missing"}])
     try:
         body = await request.json()
@@ -104,102 +133,95 @@ async def submit_job(request: Request, db: AsyncSession = Depends(get_db)):
         raise RequestValidationError([{"loc": ["body"], "msg": "Invalid JSON", "type": "value_error.json"}])
     if not body:
         raise RequestValidationError([{"loc": ["body"], "msg": "Field required", "type": "missing"}])
-    project = body.get("project", "Ladakh Border Infrastructure")
-    job_name = body.get("job_name", "SR_v2_job")
-    model = body.get("model", "gan").upper()
-    target_res = body.get("target_resolution_m", 2.5)
-    source = body.get("satellite_source", "sentinel-2")
-    bands = body.get("bands", ["RGB", "NIR"])
-    aoi_coordinates = body.get("aoi_coordinates", [])
+
+    project_name = str(body.get("project") or "Ladakh Border Infrastructure")
+    job_name = str(body.get("job_name") or "SR_v2_job")
+    model_key = str(body.get("model") or "cnn").lower()
+    target_res = float(body.get("target_resolution_m") or 2.5)
+    source = str(body.get("satellite_source") or "sentinel-2")
+    bands = body.get("bands") or ["RGB", "NIR"]
+    aoi_coordinates = body.get("aoi_coordinates") or []
     try:
-        area_km2 = round(float(body.get("area_km2", 12.64)), 2)
+        area_km2 = round(float(body.get("area_km2") or 12.64), 2)
     except (ValueError, TypeError):
         area_km2 = 12.64
-    location = str(body.get("location", "34.2345° N, 77.5612° E"))
-    bounds = body.get("bounds", None)
+    location = str(body.get("location") or "34.2345° N, 77.5612° E")
 
     stamp = datetime.datetime.now().strftime("%Y%m%d")
-    rand = random.randint(1000, 8999)
+    rand = random.randint(1000, 9999)
     job_id = f"SR_v2_{stamp}_{rand}"
 
-    now = datetime.datetime.now()
-    now_str = now.strftime("%d %b %Y %I:%M %p")
-    date_str = now.strftime("%d %b %Y")
+    proj = await ensure_project_exists(
+        db,
+        owner_id=user_owner,
+        org_id=principal.org_id,
+        project_name=project_name,
+        area_km2=area_km2,
+    )
 
-    new_job = {
-        "job_id": job_id,
-        "project": project,
-        "job_name": job_name,
-        "status": "processing",
-        "date": date_str,
-        "resolution_gain": f"4x (10m → {target_res}m)",
-        "progress": 25,
-        "compute_node": "GPU-Node-01",
-        "gpu": "A100 40GB",
-        "started": now_str,
-        "eta": "~18 min",
-        "lr_thumb": "ladakh-01",
-        "sr_thumb": "ladakh-01",
-        "tiles_processed": 240,
-        "tiles_total": 1280,
-        "throughput_mbps": 320,
-        "area_km2": area_km2,
-        "location": location,
+    geotiff_bytes = synthesize_aoi_geotiff(
+        aoi_coordinates=aoi_coordinates,
+        location=location,
+        area_km2=area_km2,
+    )
+    object_key = "input/original.tif"
+    object_storage.write_object(job_id, object_key, geotiff_bytes)
+
+    job_data = {
+        "id": job_id,
+        "name": job_name,
+        "project_id": proj.id,
+        "project_name": proj.name,
+        "owner_id": user_owner,
+        "org_id": principal.org_id,
+        "status": "queued",
+        "stage": "queued",
+        "model": model_key,
+        "satellite_source": source,
+        "target_resolution_m": target_res,
+        "bands": bands,
         "aoi_coordinates": aoi_coordinates,
-        "bounds": bounds,
-        "stages": [
-            {"name": "Pre-processing", "state": "completed", "detail": "Completed · Cloud masking passed"},
-            {"name": "Model Inference", "state": "in_progress", "detail": f"In Progress ({model})", "progress": 25},
-            {"name": "Post-processing", "state": "pending", "detail": "Pending"},
-            {"name": "Validation", "state": "pending", "detail": "Pending"},
-        ]
-    }
-
-    # Prepend to active queue so user sees their new job immediately in UI
-    data_service.QUEUE_JOBS.insert(0, new_job)
-    data_service.QUEUE_STATS["processing"] = data_service.QUEUE_STATS.get("processing", 0) + 1
-    data_service.DASHBOARD["stats"]["total_jobs"] = data_service.DASHBOARD["stats"].get("total_jobs", 0) + 1
-
-    # Update recent job preview on dashboard
-    data_service.DASHBOARD["recent_job"] = {
-        "job_id": job_id,
-        "status": "processing",
+        "progress": 5,
         "area_km2": area_km2,
         "location": location,
-        "acquisition_date": date_str,
-        "model": f"TerraSharp v2.1 ({model})",
-        "resolution_gain": f"4x (10m → {target_res}m)",
-        "lr_image": "ladakh-urban",
-        "sr_image": "ladakh-urban",
-        "uncertainty_image": "ladakh-urban",
         "lr_resolution": "10 m / pixel",
         "sr_resolution": f"{target_res} m / pixel",
+        "lr_image_key": object_key,
+        "storage_bytes": len(geotiff_bytes),
     }
+    await StorageRepository.create_job(db, job_data)
 
-    # Dispatch SMTP notification via background task
+    await JobService.enqueue_job(db, job_id, background_tasks=background_tasks)
+
     try:
         asyncio.create_task(
             asyncio.to_thread(
                 send_job_notification_email,
-                settings.SMTP_FROM_EMAIL,
-                new_job,
-                "created"
+                user_email,
+                {
+                    "job_id": job_id,
+                    "project": proj.name,
+                    "resolution_gain": f"4x (10m → {target_res}m)",
+                    "model": model_key.upper(),
+                    "area_km2": area_km2,
+                    "location": location,
+                },
+                "created",
             )
         )
     except Exception as exc:
         logger.warning(f"Could not dispatch SMTP job created notification: {exc}")
 
-    # Add in-app notification
-    add_in_app_notification({
-        "id": f"notif-{job_id}",
-        "type": "info",
-        "title": f"Job {job_id} Scheduled",
-        "message": f"Inference job created for {project} ({location}, {area_km2} km² · Sensor: {source}).",
-        "time": "Just now",
-        "read": False,
-        "href": f"/queue",
-        "tag": "Inference",
-    })
+    await notification_service.create_notification(
+        db,
+        owner_id=user_owner,
+        org_id=principal.org_id,
+        notif_type="info",
+        title=f"Job {job_id} Scheduled",
+        message=f"Inference queued for {proj.name} ({location}, {area_km2} km² · {model_key.upper()}).",
+        href="/queue",
+        tag="Inference",
+    )
 
     return {
         "job_id": job_id,
@@ -207,168 +229,169 @@ async def submit_job(request: Request, db: AsyncSession = Depends(get_db)):
         "submitted": job_name,
     }
 
+
 @router.post("/jobs/{job_id}/simulate-complete")
-async def simulate_complete_job(job_id: str):
-    job = next((j for j in data_service.QUEUE_JOBS if j["job_id"] == job_id), None)
+async def simulate_complete_job(
+    job_id: str,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    job = await StorageRepository.get_job(db, job_id)
     if not job:
-        job = {
-            "job_id": job_id,
-            "project": "Ladakh Border Infrastructure",
-            "status": "completed",
-            "date": datetime.datetime.now().strftime("%d %b %Y"),
-            "resolution_gain": "4x (10m → 2.5m)",
-            "progress": 100,
-            "compute_node": "GPU-Node-01",
-            "gpu": "A100 40GB",
-            "started": datetime.datetime.now().strftime("%d %b %Y %I:%M %p"),
-            "eta": "Completed",
-            "lr_thumb": "ladakh-01",
-            "sr_thumb": "ladakh-01",
-            "tiles_processed": 1280,
-            "tiles_total": 1280,
-            "throughput_mbps": 340,
-            "stages": [
-                {"name": "Pre-processing", "state": "completed", "detail": "Completed"},
-                {"name": "Model Inference", "state": "completed", "detail": "Completed · PSNR: 34.58 dB"},
-                {"name": "Post-processing", "state": "completed", "detail": "Completed"},
-                {"name": "Validation", "state": "completed", "detail": "Completed · SSIM: 0.912"},
-            ]
-        }
-        data_service.QUEUE_JOBS.insert(0, job)
-    else:
-        job["status"] = "completed"
-        job["progress"] = 100
-        job["eta"] = "Completed"
-        if "stages" in job:
-            for s in job["stages"]:
-                s["state"] = "completed"
+        raise APIError(404, "not_found", "Job not found")
+    if not user_owns_job(job, principal):
+        raise APIError(403, "forbidden", "Job belongs to another user")
 
-    data_service.QUEUE_STATS["completed_today"] = data_service.QUEUE_STATS.get("completed_today", 0) + 1
-    data_service.QUEUE_STATS["processing"] = max(0, data_service.QUEUE_STATS.get("processing", 1) - 1)
+    if job.status != "done":
+        if not object_storage.read_object(job_id, job.lr_image_key or "input/original.tif"):
+            geotiff = synthesize_aoi_geotiff(job.aoi_coordinates, job.location, job.area_km2 or 12.64)
+            object_storage.write_object(job_id, "input/original.tif", geotiff)
+        await Orchestrator.run_pipeline(db, job_id)
+        job = await StorageRepository.get_job(db, job_id)
 
-    # Dispatch SMTP completion email
-    try:
-        await asyncio.to_thread(send_job_notification_email, settings.SMTP_FROM_EMAIL, job, "completed")
-    except Exception as exc:
-        logger.warning(f"Could not dispatch SMTP job completed notification: {exc}")
+    return {
+        "status": "ok",
+        "job": {
+            "job_id": job.id,
+            "project": job.project_name or job.project_id or "Workspace",
+            "status": "completed" if job.status == "done" else job.status,
+            "progress": job.progress,
+            "psnr": job.psnr,
+            "ssim": job.ssim,
+        },
+    }
 
-    add_in_app_notification({
-        "id": f"notif-complete-{job_id}",
-        "type": "success",
-        "title": f"Job {job_id} Completed",
-        "message": f"Super-resolution finished. Imagery and validation metrics available.",
-        "time": "Just now",
-        "read": False,
-        "href": f"/comparison?job={job_id}",
-        "tag": "Completed",
-    })
-
-    return {"status": "ok", "job": job}
 
 @router.delete("/jobs/{job_id}")
-async def cancel_job(job_id: str):
-    global data_service
-    data_service.QUEUE_JOBS = [j for j in data_service.QUEUE_JOBS if j["job_id"] != job_id]
-    return {"status": "ok", "message": f"Job {job_id} cancelled"}
+async def cancel_job(
+    job_id: str,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    user_owner = owner_key(principal)
+    res = await db.execute(select(Job).where(Job.id == job_id))
+    job = res.scalar_one_or_none()
+    if not job:
+        raise APIError(404, "not_found", "Job not found")
+    if job.owner_id and job.owner_id != user_owner and user_owner != "anonymous":
+        raise APIError(403, "forbidden", "Job belongs to another user")
+
+    for obj_key in (
+        job.lr_image_key or "input/original.tif",
+        job.sr_image_key or "preview/enhanced.png",
+        job.uncertainty_image_key or "preview/uncertainty.png",
+        "preview/original.png",
+        "output/enhanced.tif",
+        "output/uncertainty.tif",
+        "metrics.json",
+        "manifest.json",
+        "applications/agriculture.json",
+        "applications/urban.json",
+        "applications/disaster.json",
+    ):
+        try:
+            object_storage.delete_object(job_id, obj_key.replace(f"{job_id}/", ""))
+        except Exception:
+            pass
+
+    await db.execute(delete(JobStage).where(JobStage.job_id == job_id))
+    await db.execute(delete(Job).where(Job.id == job_id))
+    await db.commit()
+    await notification_service.create_notification(
+        db,
+        owner_id=user_owner,
+        org_id=principal.org_id,
+        notif_type="system",
+        title=f"Job {job_id} Deleted",
+        message="Job record and generated GeoTIFF/preview artifacts were removed.",
+        href="/queue",
+        tag="Queue",
+    )
+    return {"status": "ok", "job_id": job_id, "message": f"Job {job_id} deleted"}
+
 
 @router.get("/jobs")
-async def list_jobs(page: int = 1, limit: int = 10, status: Optional[str] = None, db: AsyncSession = Depends(get_db)):
-    db_jobs = []
-    try:
-        query = select(Job).order_by(Job.created_at.desc())
-        count_query = select(func.count(Job.id))
+async def list_jobs(
+    page: int = 1,
+    limit: int = 10,
+    status: Optional[str] = None,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    user_owner = owner_key(principal)
+    query = select(Job).order_by(Job.created_at.desc())
+    count_query = select(func.count(Job.id))
 
-        if settings.AUTH_ENABLED:
-            org_id = current_principal().org_id
-            query = query.where(Job.org_id == org_id)
-            count_query = count_query.where(Job.org_id == org_id)
+    if user_owner != "anonymous":
+        query = query.where(Job.owner_id == user_owner)
+        count_query = count_query.where(Job.owner_id == user_owner)
+    else:
+        query = query.where(or_(Job.owner_id == "anonymous", Job.owner_id.is_(None)))
+        count_query = count_query.where(or_(Job.owner_id == "anonymous", Job.owner_id.is_(None)))
 
-        if status:
-            query = query.where(Job.status == status)
-            count_query = count_query.where(Job.status == status)
+    if status:
+        query = query.where(Job.status == status)
+        count_query = count_query.where(Job.status == status)
 
-        query = query.limit(limit).offset((page - 1) * limit)
-        result = await asyncio.wait_for(db.execute(query), timeout=1.5)
-        db_jobs = result.scalars().all()
-    except Exception:
-        db_jobs = []
+    total = (await db.execute(count_query)).scalar() or 0
+    query = query.limit(limit).offset((page - 1) * limit)
+    result = await asyncio.wait_for(db.execute(query), timeout=3.0)
+    db_jobs = result.scalars().all()
 
-    if not db_jobs:
-        # Graceful fallback to data_service jobs
-        jobs_list = [
-            {
-                "id": j["job_id"],
-                "status": j["status"],
-                "stage": "inference" if j["status"] == "processing" else "done",
-                "progress": j.get("progress", 0),
-                "model": j.get("resolution_gain", "4x"),
-                "error_code": None,
-                "error_message": None,
-            }
-            for j in data_service.QUEUE_JOBS
-        ]
-        return {
-            "jobs": jobs_list,
-            "page": page,
-            "total": len(jobs_list),
-            "rows_per_page": limit,
-        }
-
-    jobs_list = []
-    for job in db_jobs:
-        jobs_list.append({
+    jobs_list = [
+        {
             "id": job.id,
+            "name": job.name,
+            "project_id": job.project_id,
+            "project_name": job.project_name,
             "status": job.status,
             "stage": job.stage,
             "progress": job.progress,
             "model": job.model,
             "error_code": job.error_code,
             "error_message": job.error_message,
-        })
+        }
+        for job in db_jobs
+    ]
 
     return {
         "jobs": jobs_list,
         "page": page,
-        "total": len(jobs_list),
+        "total": total,
         "rows_per_page": limit,
     }
 
-@router.get("/jobs/{job_id}")
-async def get_job(job_id: str, db: AsyncSession = Depends(get_db)):
-    job = None
-    try:
-        job = await asyncio.wait_for(StorageRepository.get_job(db, job_id), timeout=1.5)
-    except Exception:
-        job = None
 
+@router.get("/jobs/{job_id}")
+async def get_job(
+    job_id: str,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    job = await asyncio.wait_for(StorageRepository.get_job(db, job_id), timeout=3.0)
     if not job:
-        # Check data_service
-        mock_job = next((j for j in data_service.QUEUE_JOBS if j["job_id"] == job_id), None)
-        if mock_job:
-            return {
-                "id": mock_job["job_id"],
-                "status": mock_job["status"],
-                "stage": "inference",
-                "progress": mock_job.get("progress", 0),
-                "model": "TerraSharp v2.1",
-                "error_code": None,
-                "error_message": None,
-                "lr_image_url": None,
-            }
         raise APIError(404, "not_found", "Job not found")
+
+    user_owner = owner_key(principal)
+    if job.owner_id and job.owner_id != user_owner and user_owner != "anonymous":
+        raise APIError(403, "forbidden", "Job belongs to another user")
 
     lr_url = object_storage.get_presigned_url(job_id, job.lr_image_key) if job.lr_image_key else None
 
     return {
         "id": job.id,
+        "name": job.name,
+        "project_id": job.project_id,
+        "project_name": job.project_name,
         "status": job.status,
         "stage": job.stage,
         "progress": job.progress,
         "model": job.model,
         "error_code": job.error_code,
         "error_message": job.error_message,
-        "lr_image_url": lr_url
+        "lr_image_url": lr_url,
     }
+
 
 class ConfigPayload(BaseModel):
     model: str
@@ -376,9 +399,18 @@ class ConfigPayload(BaseModel):
     bands: list[str]
     aoi_coordinates: list[list[float]]
 
+
 @router.patch("/jobs/{job_id}/config")
-async def patch_config(job_id: str, config: ConfigPayload, db: AsyncSession = Depends(get_db)):
-    success, reason = await JobService.patch_config(db, job_id, config.dict())
+async def patch_config(
+    job_id: str,
+    config: ConfigPayload,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    existing = await StorageRepository.get_job(db, job_id)
+    if existing and not user_owns_job(existing, principal):
+        raise APIError(403, "forbidden", "Job belongs to another user")
+    success, reason = await JobService.patch_config(db, job_id, config.model_dump())
     if not success:
         if reason == "not_found":
             raise APIError(404, "not_found", "Job not found")
@@ -386,12 +418,68 @@ async def patch_config(job_id: str, config: ConfigPayload, db: AsyncSession = De
             raise APIError(409, "not_ready", "Job is not in 'created' state")
     return {"status": "ok"}
 
+
 @router.post("/jobs/{job_id}/run", status_code=202)
-async def run_job(job_id: str, db: AsyncSession = Depends(get_db)):
-    success, reason = await JobService.enqueue_job(db, job_id)
+async def run_job(
+    job_id: str,
+    background_tasks: BackgroundTasks,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    existing = await StorageRepository.get_job(db, job_id)
+    if existing and not user_owns_job(existing, principal):
+        raise APIError(403, "forbidden", "Job belongs to another user")
+    success, reason = await JobService.enqueue_job(db, job_id, background_tasks=background_tasks)
     if not success:
         if reason == "not_found":
             raise APIError(404, "not_found", "Job not found")
         elif reason == "not_ready":
             raise APIError(409, "not_ready", "Job is not in 'created' state")
     return {"status": "queued"}
+
+
+@router.post("/jobs/{job_id}/retry", status_code=202)
+async def retry_job(
+    job_id: str,
+    background_tasks: BackgroundTasks,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
+    job = await StorageRepository.get_job(db, job_id)
+    if not job:
+        raise APIError(404, "not_found", "Job not found")
+    if not user_owns_job(job, principal):
+        raise APIError(403, "forbidden", "Job belongs to another user")
+    if job.status in ("processing", "preprocessing", "inference", "postprocessing", "validation"):
+        return {"status": job.status, "job_id": job.id, "message": "Job is already processing"}
+
+    if not job.lr_image_key or not object_storage.read_object(job.id, job.lr_image_key):
+        geotiff_bytes = synthesize_aoi_geotiff(
+            aoi_coordinates=job.aoi_coordinates or [],
+            location=job.location,
+            area_km2=float(job.area_km2 or 12.64),
+        )
+        object_storage.write_object(job.id, "input/original.tif", geotiff_bytes)
+        await StorageRepository.update_job(db, job.id, {"lr_image_key": "input/original.tif"})
+
+    await StorageRepository.update_job(db, job.id, {
+        "status": "queued",
+        "stage": "queued",
+        "progress": 0,
+        "error_code": None,
+        "error_message": None,
+        "started_at": None,
+        "completed_at": None,
+    })
+    await JobService.enqueue_job(db, job.id, background_tasks=background_tasks)
+    await notification_service.create_notification(
+        db,
+        owner_id=owner_key(principal),
+        org_id=principal.org_id,
+        notif_type="info",
+        title=f"Job {job.id} Re-queued",
+        message=f"Retrying GeoSRNet ×4 pipeline for {job.project_name or job.name}.",
+        href="/queue",
+        tag="Retry",
+    )
+    return {"status": "queued", "job_id": job.id, "message": "Job re-queued for GeoSRNet inference"}

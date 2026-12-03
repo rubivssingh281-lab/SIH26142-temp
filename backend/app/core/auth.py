@@ -16,6 +16,14 @@ class Principal:
     subject: str
     org_id: str | None
     roles: frozenset[str]
+    user_id: str | None = None
+
+
+def owner_key(principal: Principal | None = None) -> str:
+    """Canonical per-user owner identifier used for ID-wise data scoping."""
+    p = principal or current_principal()
+    sub = (p.subject or "anonymous").strip().lower()
+    return sub or "anonymous"
 
 
 _current_principal: ContextVar[Principal] = ContextVar(
@@ -39,9 +47,14 @@ def reset_principal(token):
 
 async def get_current_principal(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    token: str | None = None,
 ) -> Principal:
+    raw_token = ""
     if credentials is not None and credentials.credentials:
         raw_token = credentials.credentials.strip()
+    elif token:
+        raw_token = token.strip()
+    if raw_token:
         # 1. Try decoding our unified HS256 JWT access token
         payload = decode_access_token(raw_token)
         if payload and "sub" in payload:
@@ -49,7 +62,12 @@ async def get_current_principal(
             org_id = str(payload.get("org_id") or payload.get("organization") or "NTRO")
             raw_roles = payload.get("roles") or [payload.get("role") or "Analyst"]
             roles = frozenset(raw_roles if isinstance(raw_roles, list) else [raw_roles])
-            principal = Principal(subject=sub, org_id=org_id, roles=roles)
+            principal = Principal(
+                subject=sub.lower(),
+                org_id=org_id,
+                roles=roles,
+                user_id=str(payload["user_id"]) if payload.get("user_id") else None,
+            )
             _current_principal.set(principal)
             return principal
 

@@ -90,6 +90,8 @@ class DashboardResponse(BaseModel):
     recent_job: RecentJobPreview
     recent_jobs: list[JobSummary]
     last_updated: str
+    active_project: Optional[str] = None
+    aoi_features: list[dict] = []
 
 # ---------- Queue ----------
 class JobStageProgress(BaseModel):
@@ -157,6 +159,14 @@ class ProjectsResponse(BaseModel):
     projects: list[Project]
     total: int
     page: int
+
+
+class ProjectCreatePayload(BaseModel):
+    name: str
+    category: str = "Border Infrastructure"
+    description: str = ""
+    total_area_km2: float = 0.0
+    cover_image: str = "ladakh-mtn"
 
 # ---------- Comparison ----------
 class CropArea(BaseModel):
