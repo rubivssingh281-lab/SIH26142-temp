@@ -8,15 +8,22 @@ import { Footer } from "./Footer";
 import { MobileBottomNav } from "./MobileBottomNav";
 import { Toaster } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils";
+import { useCurrentUser } from "@/lib/auth";
+import { applyDarkMode } from "@/lib/theme";
 
 /** Routes that render full-bleed, without the app chrome (sidebar/topbar). */
 const BARE_ROUTES = ["/login", "/signup"];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const user = useCurrentUser();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const bare = BARE_ROUTES.some((r) => pathname.startsWith(r));
+
+  useEffect(() => {
+    applyDarkMode(Boolean(user?.darkMode));
+  }, [user?.darkMode]);
 
   useEffect(() => {
     try {

@@ -1,6 +1,7 @@
 import type { Config } from "tailwindcss";
 
 const config: Config = {
+  darkMode: "class",
   content: [
     "./src/app/**/*.{ts,tsx}",
     "./src/components/**/*.{ts,tsx}",
@@ -9,35 +10,47 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        // Warm off-white app background + surfaces
-        canvas: "#F5F4F0",
-        surface: "#FFFFFF",
-        line: "#EBE9E3",
-        "line-strong": "#DED9CF",
+        // Warm off-white (light) / obsidian slate (dark) via CSS custom properties
+        canvas: "rgb(var(--color-canvas) / <alpha-value>)",
+        surface: "rgb(var(--color-surface) / <alpha-value>)",
+        line: "rgb(var(--color-line) / <alpha-value>)",
+        "line-strong": "rgb(var(--color-line-strong) / <alpha-value>)",
 
         // Text
-        ink: "#221F1A",
-        "ink-soft": "#4A463F",
-        muted: "#8A857B",
+        ink: "rgb(var(--color-ink) / <alpha-value>)",
+        "ink-soft": "rgb(var(--color-ink-soft) / <alpha-value>)",
+        muted: "rgb(var(--color-muted) / <alpha-value>)",
 
         // Brand — rust / orange
         primary: {
           DEFAULT: "#D6532B",
-          50: "#FDF1EA",
-          100: "#FBE1D3",
+          50: "rgb(var(--color-primary-50) / <alpha-value>)",
+          100: "rgb(var(--color-primary-100) / <alpha-value>)",
           600: "#C4491F",
           700: "#A63C19",
         },
         // Teal — system charts / accents
         teal: {
           DEFAULT: "#0F8C7F",
-          50: "#E6F4F2",
-          600: "#0C7368",
+          50: "rgb(var(--color-teal-50) / <alpha-value>)",
+          600: "rgb(var(--color-teal-600) / <alpha-value>)",
         },
         // Status
-        success: { DEFAULT: "#15803D", bg: "#E7F5EC", soft: "#1CA150" },
-        warning: { DEFAULT: "#C77A1E", bg: "#FBF0DE", soft: "#E0902B" },
-        danger: { DEFAULT: "#C64545", bg: "#FBE9E9", soft: "#DC5757" },
+        success: {
+          DEFAULT: "rgb(var(--color-success) / <alpha-value>)",
+          bg: "rgb(var(--color-success-bg) / <alpha-value>)",
+          soft: "#1CA150",
+        },
+        warning: {
+          DEFAULT: "rgb(var(--color-warning) / <alpha-value>)",
+          bg: "rgb(var(--color-warning-bg) / <alpha-value>)",
+          soft: "#E0902B",
+        },
+        danger: {
+          DEFAULT: "rgb(var(--color-danger) / <alpha-value>)",
+          bg: "rgb(var(--color-danger-bg) / <alpha-value>)",
+          soft: "#DC5757",
+        },
       },
       fontFamily: {
         sans: [
