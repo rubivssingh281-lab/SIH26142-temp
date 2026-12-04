@@ -40,21 +40,32 @@ class DashboardStats(BaseModel):
     completed_this_month: int
     storage_used_tb: float
     storage_total_tb: float
+    storage_used_gb: float = 0.0
+    storage_total_gb: float = 0.0
+    storage_used_pct: int = 0
+    job_storage_mb: float = 0.0
+    drives: list[dict] = []
 
 class GpuClusterStatus(BaseModel):
     health: str
     utilization_pct: int
     trend: list[KpiTrendPoint]
+    label: str = ""
+    detail: str = ""
 
 class StorageStatus(BaseModel):
     used_pct: int
     trend: list[KpiTrendPoint]
+    used_gb: float = 0.0
+    total_gb: float = 0.0
+    detail: str = ""
 
 class SystemStatus(BaseModel):
     gpu_cluster: GpuClusterStatus
     storage: StorageStatus
     api_services: dict
     data_ingestion: dict
+    host: dict = {}
 
 class JobSummary(BaseModel):
     job_id: str
@@ -69,6 +80,12 @@ class JobSummary(BaseModel):
     eta: str | None = None
     lr_thumb: str | None = None
     sr_thumb: str | None = None
+    uncertainty_thumb: str | None = None
+    location: str | None = None
+    area_km2: float | None = None
+    model: str | None = None
+    sr_resolution: str | None = None
+    aoi_coordinates: list[list[float]] = []
 
 class RecentJobPreview(BaseModel):
     job_id: str
@@ -90,6 +107,8 @@ class DashboardResponse(BaseModel):
     recent_job: RecentJobPreview
     recent_jobs: list[JobSummary]
     last_updated: str
+    active_project: Optional[str] = None
+    aoi_features: list[dict] = []
 
 # ---------- Queue ----------
 class JobStageProgress(BaseModel):
@@ -157,6 +176,14 @@ class ProjectsResponse(BaseModel):
     projects: list[Project]
     total: int
     page: int
+
+
+class ProjectCreatePayload(BaseModel):
+    name: str
+    category: str = "Border Infrastructure"
+    description: str = ""
+    total_area_km2: float = 0.0
+    cover_image: str = "ladakh-mtn"
 
 # ---------- Comparison ----------
 class CropArea(BaseModel):

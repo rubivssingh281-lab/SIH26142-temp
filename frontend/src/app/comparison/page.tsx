@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import {
   ChevronDown,
@@ -9,6 +9,7 @@ import {
   Layers,
   MoveHorizontal,
   Download,
+  PackageCheck,
   Info,
   ChevronLeft,
   ChevronRight,
@@ -35,11 +36,25 @@ const VIEW_MODES = [
 function ComparisonInner() {
   const params = useSearchParams();
   const router = useRouter();
-  const jobId = params.get("job") ?? "SR_v2_20240520_1030";
+  const [jobOptions, setJobOptions] = useState<Array<{ job_id: string; project: string }>>([]);
+  const queryJob = params.get("job");
+  const jobId = queryJob || jobOptions[0]?.job_id || "latest";
+
+  useEffect(() => {
+    api.getQueue()
+      .then((res) => {
+        if (res?.jobs?.length) {
+          setJobOptions(res.jobs.map((j) => ({ job_id: j.job_id, project: j.project })));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const { data, error, loading } = useFetch(() => api.getComparison(jobId), [jobId]);
 
   const [mode, setMode] = useState("slider");
   const [zoom, setZoom] = useState("100%");
+  const [bandCombo, setBandCombo] = useState("Natural Color (RGB)");
   const [sync, setSync] = useState(true);
   const [uncertainty, setUncertainty] = useState(false);
   const [opacity, setOpacity] = useState(60);
@@ -47,6 +62,7 @@ function ComparisonInner() {
   const [divider, setDivider] = useState(50);
   const [activeCrop, setActiveCrop] = useState("a01");
   const [exporting, setExporting] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
   const [emailingSnapshot, setEmailingSnapshot] = useState(false);
   const dragging = useRef(false);
   const viewport = useRef<HTMLDivElement>(null);
@@ -71,6 +87,20 @@ function ComparisonInner() {
       updateToast(t, e instanceof Error ? e.message : "Export failed", "error");
     } finally {
       setExporting(false);
+    }
+  }
+
+  async function exportGeoTiffZip(id: string) {
+    if (downloadingZip) return;
+    setDownloadingZip(true);
+    const t = toast(`Bundling GeoTIFF bundle for ${id}…`, "loading");
+    try {
+      await downloadFile(api.jobs.exportZipUrl(id), `${id}-geotiff-bundle.zip`);
+      updateToast(t, `Downloaded ${id} GeoTIFF bundle (ZIP)`, "success");
+    } catch (e) {
+      updateToast(t, e instanceof Error ? e.message : "ZIP export unavailable for demo job", "error");
+    } finally {
+      setDownloadingZip(false);
     }
   }
 
@@ -102,12 +132,18 @@ function ComparisonInner() {
             <div className="relative">
               <select
                 className="select w-full sm:w-[240px] h-9 sm:h-11 text-[12px] sm:text-[14px]"
-                value={jobId}
+                value={data.job_id}
                 onChange={(e) => router.push(`/comparison?job=${e.target.value}`)}
               >
-                <option value={jobId}>{jobId}</option>
-                <option value="SR_v2_20240521_0800">SR_v2_20240521_0800 (Arunachal)</option>
-                <option value="SR_v2_20240521_1145">SR_v2_20240521_1145 (Siachen)</option>
+                {jobOptions.length > 0 ? (
+                  jobOptions.map((opt) => (
+                    <option key={opt.job_id} value={opt.job_id}>
+                      {opt.job_id} ({opt.project})
+                    </option>
+                  ))
+                ) : (
+                  <option value={data.job_id}>{data.job_id}</option>
+                )}
               </select>
               <ChevronDown size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
             </div>
@@ -142,7 +178,15 @@ function ComparisonInner() {
           </div>
 
           {/* Action buttons: 2-column side-by-side on mobile */}
-          <div className="w-full sm:w-auto grid grid-cols-2 sm:flex sm:items-center gap-1.5 sm:gap-2 sm:ml-auto">
+          <div className="w-full sm:w-auto grid grid-cols-3 sm:flex sm:items-center gap-1.5 sm:gap-2 sm:ml-auto">
+            <button
+              onClick={() => exportGeoTiffZip(data?.job_id || jobId)}
+              disabled={downloadingZip}
+              className="inline-flex items-center justify-center gap-1 h-8 sm:h-11 px-2 sm:px-3.5 rounded-lg border border-line bg-surface text-ink text-[11.5px] sm:text-[13.5px] font-medium hover:bg-canvas transition disabled:opacity-60 whitespace-nowrap"
+              title="Download GeoTIFF + Manifest ZIP Archive"
+            >
+              <PackageCheck size={14} /> {downloadingZip ? "Packing…" : "GeoTIFF ZIP"}
+            </button>
             <button
               onClick={() => emailSnapshot(jobId)}
               disabled={emailingSnapshot}
@@ -188,20 +232,50 @@ function ComparisonInner() {
             onPointerCancel={() => (dragging.current = false)}
           >
             {/* SR base (right / bottom layer) */}
-            <SatelliteTile seed={data.sr_image} variant="sr" className="absolute inset-0 h-full w-full" />
+            <div
+              className="absolute inset-0 transition-transform duration-200 origin-center"
+              style={{
+                transform: zoom === "200%" ? "scale(2)" : zoom === "25%" ? "scale(0.6)" : "scale(1)",
+                filter: bandCombo.includes("NIR")
+                  ? "hue-rotate(-45deg) saturate(1.45) contrast(1.08)"
+                  : bandCombo.includes("SWIR")
+                  ? "hue-rotate(35deg) saturate(1.25) contrast(1.12)"
+                  : "none",
+              }}
+            >
+              <SatelliteTile seed={data.sr_image} variant="sr" className="absolute inset-0 h-full w-full" />
+            </div>
             <ImgLabel className="right-3 top-3 text-right" title="Super-Resolved (भू DRISTI)" sub={data.sr_resolution} />
 
             {/* LR clipped by divider (slider) or side-by-side */}
             {mode !== "overlay" && (
               <div className="absolute inset-0 overflow-hidden" style={{ width: mode === "slider" ? `${divider}%` : "50%" }}>
-                <div className="absolute inset-0" style={{ width: mode === "slider" ? `${(100 / divider) * 100}%` : "200%", height: "100%" }}>
+                <div
+                  className="absolute inset-0 transition-transform duration-200 origin-center"
+                  style={{
+                    width: mode === "slider" ? `${(100 / divider) * 100}%` : "200%",
+                    height: "100%",
+                    transform: zoom === "200%" ? "scale(2)" : zoom === "25%" ? "scale(0.6)" : "scale(1)",
+                    filter: bandCombo.includes("NIR")
+                      ? "hue-rotate(-45deg) saturate(1.45) contrast(1.08)"
+                      : bandCombo.includes("SWIR")
+                      ? "hue-rotate(35deg) saturate(1.25) contrast(1.12)"
+                      : "none",
+                  }}
+                >
                   <SatelliteTile seed={data.lr_image} variant="lr" className="absolute inset-0 h-full w-full" />
                 </div>
                 <ImgLabel className="left-3 top-3" title="Low Resolution (Sentinel-2)" sub={data.lr_resolution} />
               </div>
             )}
             {mode === "overlay" && (
-              <div className="absolute inset-0" style={{ opacity: opacity / 100 }}>
+              <div
+                className="absolute inset-0 transition-transform duration-200 origin-center"
+                style={{
+                  opacity: opacity / 100,
+                  transform: zoom === "200%" ? "scale(2)" : zoom === "25%" ? "scale(0.6)" : "scale(1)",
+                }}
+              >
                 <SatelliteTile seed={data.lr_image} variant="lr" className="absolute inset-0 h-full w-full" />
               </div>
             )}
@@ -231,7 +305,15 @@ function ComparisonInner() {
               <button onClick={() => cropStrip.current?.scrollBy({ left: -220, behavior: "smooth" })} className="h-8 w-8 shrink-0 grid place-items-center rounded-md border border-line hover:bg-canvas transition"><ChevronLeft size={16} /></button>
               <div ref={cropStrip} className="flex gap-3 overflow-x-auto flex-1 pb-1 scroll-smooth">
                 {data.crops.map((c) => (
-                  <button key={c.id} onClick={() => setActiveCrop(c.id)}
+                  <button
+                    key={c.id}
+                    onClick={() => {
+                      setActiveCrop(c.id);
+                      if (c.id === "a01" || c.id === "a02") setZoom("100%");
+                      else setZoom("200%");
+                      if (c.id === "a03") setUncertainty(true);
+                      toast(`Focused viewport on ${c.label}`, "info");
+                    }}
                     className={cn("shrink-0 w-[140px] rounded-lg overflow-hidden border-2 transition", activeCrop === c.id ? "border-primary" : "border-transparent")}>
                     <div className="h-[74px]"><SatelliteTile seed={c.image} variant="sr" className="h-full w-full" /></div>
                     <div className="px-2 py-1.5 text-left bg-surface">
@@ -291,13 +373,19 @@ function ComparisonInner() {
               <div className="text-[12.5px] text-ink-soft mb-1.5 flex items-center gap-1">Band Combination <Info size={12} className="text-muted" /></div>
               <select
                 className="select"
-                onChange={(e) => toast(`Band combination switched to ${e.target.value}`, "info")}
+                value={bandCombo}
+                onChange={(e) => {
+                  setBandCombo(e.target.value);
+                  toast(`Band combination switched to ${e.target.value}`, "info");
+                }}
               >
                 <option>Natural Color (RGB)</option>
                 <option>False Color (NIR)</option>
                 <option>SWIR Composite</option>
               </select>
-              <div className="text-[11.5px] text-muted mt-1.5">Bands: B4, B3, B2</div>
+              <div className="text-[11.5px] text-muted mt-1.5">
+                Bands: {bandCombo.includes("NIR") ? "B8, B4, B3" : bandCombo.includes("SWIR") ? "B12, B8A, B4" : "B4, B3, B2"}
+              </div>
             </div>
           </Card>
 

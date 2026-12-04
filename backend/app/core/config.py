@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     
     # Environment
     ENVIRONMENT: str = "production" # dev, staging, production
+    FRONTEND_URL: Optional[str] = None
+    COMPANY_DOMAIN: Optional[str] = None
+    CORS_ORIGINS: Optional[str] = None
     
     # CORS
     BACKEND_CORS_ORIGINS: List[str] = [
@@ -18,14 +21,39 @@ class Settings(BaseSettings):
         "https://sih-26142.vercel.app",
     ]
 
+    @property
+    def effective_cors_origins(self) -> List[str]:
+        origins = list(self.BACKEND_CORS_ORIGINS)
+        for candidate in (self.FRONTEND_URL, self.COMPANY_DOMAIN):
+            if candidate:
+                clean = candidate.strip().rstrip("/")
+                if clean and not clean.startswith("http"):
+                    clean = f"https://{clean}"
+                if clean and clean not in origins:
+                    origins.append(clean)
+        if self.CORS_ORIGINS:
+            for item in self.CORS_ORIGINS.split(","):
+                clean = item.strip().rstrip("/")
+                if clean and clean != "*" and clean not in origins:
+                    origins.append(clean)
+        return origins
+
 
     # Upload safety limits
     MAX_UPLOAD_BYTES: int = 100 * 1024 * 1024
     MAX_RASTER_PIXELS: int = 50_000_000
     MAX_RASTER_BANDS: int = 16
     USE_REAL_GEOSPATIAL: bool = False
-    INFERENCE_BACKEND: str = "mock"
+    INFERENCE_BACKEND: str = "auto"  # mock | auto | geosrnet | production
     INFERENCE_FACTORY: Optional[str] = None
+    GEOSRNET_MODEL_PATH: Optional[str] = None
+    GEOSRNET_MODELS_DIR: str = str(Path(__file__).resolve().parents[2] / "models")
+    GEOSRNET_EXPECTED_SHA256: str = ""
+    GEOSRNET_TILE_SIZE: int = 256
+    GEOSRNET_TILE_OVERLAP: int = 32
+    STORAGE_BACKEND: str = "auto"  # auto | local | s3
+    LOCAL_STORAGE_DIR: str = str(Path(__file__).resolve().parents[2] / "data" / "jobs")
+    TASK_RUNNER: str = "auto"  # auto | celery | inprocess
     JOB_TIMEOUT_SECONDS: int = 3600
 
     # Database URL override (e.g. Supabase Session Pooler: postgresql://...)

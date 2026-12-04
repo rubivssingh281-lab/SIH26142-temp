@@ -175,10 +175,11 @@ async def request_middleware(request: Request, call_next):
     finally:
         reset_principal(principal_token)
 
+allow_wildcard_cors = (settings.CORS_ORIGINS or "").strip() == "*" or settings.ENVIRONMENT == "dev"
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.BACKEND_CORS_ORIGINS,
-    allow_origin_regex=r"^https?://.*",
+    allow_origins=settings.effective_cors_origins,
+    allow_origin_regex=r"^https?://.*" if allow_wildcard_cors else None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -29,13 +29,34 @@ export interface DashboardStats {
   completed_this_month: number;
   storage_used_tb: number;
   storage_total_tb: number;
+  storage_used_gb?: number;
+  storage_total_gb?: number;
+  storage_used_pct?: number;
+  job_storage_mb?: number;
+  drives?: Array<{ drive: string; used_gb: number; total_gb: number; pct: number }>;
 }
 
 export interface SystemStatus {
-  gpu_cluster: { health: SystemHealth; utilization_pct: number; trend: KpiTrendPoint[] };
-  storage: { used_pct: number; trend: KpiTrendPoint[] };
-  api_services: { status: "operational" | "down" };
-  data_ingestion: { status: "active" | "inactive" };
+  gpu_cluster: { health: SystemHealth; utilization_pct: number; trend: KpiTrendPoint[]; label?: string; detail?: string };
+  storage: { used_pct: number; trend: KpiTrendPoint[]; used_gb?: number; total_gb?: number; detail?: string };
+  api_services: { status: "operational" | "down"; latency_ms?: number; os?: string };
+  data_ingestion: { status: "active" | "inactive"; backend?: string; weights_verified?: boolean };
+  host?: {
+    cpu_pct?: number;
+    cpu_cores?: number;
+    ram_used_gb?: number;
+    ram_total_gb?: number;
+    ram_pct?: number;
+    disk_used_gb?: number;
+    disk_total_gb?: number;
+    disk_pct?: number;
+    drives?: Array<{ drive: string; used_gb: number; total_gb: number; pct: number }>;
+    os_label?: string;
+    hostname?: string;
+    device_name?: string;
+    cuda_available?: boolean;
+    db_latency_ms?: number;
+  };
 }
 
 export interface RecentJobPreview {
@@ -59,6 +80,20 @@ export interface DashboardResponse {
   recent_job: RecentJobPreview;
   recent_jobs: JobSummary[];
   last_updated: string;
+  active_project?: string | null;
+  aoi_features?: Array<{
+    job_id: string;
+    project: string;
+    status: string;
+    location: string;
+    aoi_coordinates: number[][];
+    sr_image?: string;
+    lr_image?: string;
+    uncertainty_image?: string;
+    area_km2?: number;
+    model?: string;
+    date?: string;
+  }>;
 }
 
 /* ----------------------------------------------------------------------- Jobs */
@@ -83,6 +118,12 @@ export interface JobSummary {
   eta?: string;
   lr_thumb?: string;
   sr_thumb?: string;
+  uncertainty_thumb?: string;
+  location?: string;
+  area_km2?: number;
+  model?: string;
+  sr_resolution?: string;
+  aoi_coordinates?: number[][];
 }
 
 export interface JobDetail extends JobSummary {

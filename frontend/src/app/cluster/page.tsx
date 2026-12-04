@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Cpu,
@@ -16,9 +16,11 @@ import {
   ShieldCheck,
   Server,
   Terminal,
-  Play,
   RotateCcw,
 } from "lucide-react";
+import { api } from "@/lib/api";
+import { useFetch } from "@/lib/useFetch";
+import { LoadingState, ErrorState } from "@/components/ui/PageState";
 import { toast } from "@/components/ui/Toast";
 import { Card, ProgressBar } from "@/components/ui/Primitives";
 import { cn } from "@/lib/utils";
@@ -39,117 +41,82 @@ interface GpuNode {
   assignedProject: string;
 }
 
-const INITIAL_NODES: GpuNode[] = [
-  {
-    id: "node-01",
-    name: "GPU-Cluster-Alpha-01",
-    model: "NVIDIA A100-SXM4-80GB",
-    status: "active",
-    vramUsed: 68.4,
-    vramTotal: 80,
-    utilization: 94,
-    temperature: 64,
-    powerWatts: 345,
-    powerMax: 400,
-    fanSpeedPct: 78,
-    currentTask: "SR_v2_20240521 (TerraSharp 4x GAN)",
-    assignedProject: "Ladakh Border Infrastructure",
-  },
-  {
-    id: "node-02",
-    name: "GPU-Cluster-Alpha-02",
-    model: "NVIDIA A100-SXM4-80GB",
-    status: "active",
-    vramUsed: 54.2,
-    vramTotal: 80,
-    utilization: 82,
-    temperature: 58,
-    powerWatts: 310,
-    powerMax: 400,
-    fanSpeedPct: 65,
-    currentTask: "SR_v2_20240520 (Diffusion Prior 4x)",
-    assignedProject: "Siachen Glacial Moraine",
-  },
-  {
-    id: "node-03",
-    name: "GPU-Cluster-Beta-03",
-    model: "NVIDIA A100-SXM4-80GB",
-    status: "active",
-    vramUsed: 62.1,
-    vramTotal: 80,
-    utilization: 89,
-    temperature: 61,
-    powerWatts: 330,
-    powerMax: 400,
-    fanSpeedPct: 72,
-    currentTask: "SR_v2_20240523 (Multi-Spectral ESRGAN)",
-    assignedProject: "Thar Desert Surveillance",
-  },
-  {
-    id: "node-04",
-    name: "GPU-Cluster-Beta-04",
-    model: "NVIDIA A100-SXM4-80GB",
-    status: "standby",
-    vramUsed: 12.8,
-    vramTotal: 80,
-    utilization: 16,
-    temperature: 42,
-    powerWatts: 145,
-    powerMax: 400,
-    fanSpeedPct: 40,
-    currentTask: "Idle · Staged for high-priority emergency queue",
-    assignedProject: "Standby Buffer Pool",
-  },
-];
-
 export default function ClusterPage() {
-  const [nodes, setNodes] = useState<GpuNode[]>(INITIAL_NODES);
+  const { data, error, loading, refetch } = useFetch(() => api.cluster.status(), []);
+  const [nodes, setNodes] = useState<GpuNode[]>([]);
+  const [summary, setSummary] = useState<Record<string, any>>({});
   const [isRebalancing, setIsRebalancing] = useState(false);
   const [isFlushing, setIsFlushing] = useState(false);
+  const [restartingId, setRestartingId] = useState<string | null>(null);
   const [selectedNode, setSelectedNode] = useState<string>("node-01");
+
+  useEffect(() => {
+    if (data?.nodes) setNodes(data.nodes as GpuNode[]);
+    if (data?.summary) setSummary(data.summary);
+  }, [data]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      refetch();
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [refetch]);
+
+  if (loading && nodes.length === 0) return <div className="p-6"><LoadingState /></div>;
+  if (error && nodes.length === 0) return <div className="p-6"><ErrorState error={error} /></div>;
 
   const totalVramUsed = nodes.reduce((acc, n) => acc + n.vramUsed, 0);
   const totalVram = nodes.reduce((acc, n) => acc + n.vramTotal, 0);
-  const avgUtil = Math.round(nodes.reduce((acc, n) => acc + n.utilization, 0) / nodes.length);
+  const avgUtil = nodes.length ? Math.round(nodes.reduce((acc, n) => acc + n.utilization, 0) / nodes.length) : 0;
   const totalPower = nodes.reduce((acc, n) => acc + n.powerWatts, 0);
+  const maxPowerKw = nodes.length ? (nodes.reduce((acc, n) => acc + n.powerMax, 0) / 1000).toFixed(1) : "1.0";
 
-  const handleRebalance = () => {
+  const handleRebalance = async () => {
     setIsRebalancing(true);
-    toast("Initiating NCCL peer-to-peer tensor rebalancing across nodes…", "loading");
-    setTimeout(() => {
-      setNodes((curr) =>
-        curr.map((n) => ({
-          ...n,
-          utilization: n.status === "standby" ? 64 : Math.min(88, n.utilization - 8),
-          vramUsed: n.status === "standby" ? 44.5 : Math.max(30, n.vramUsed - 10),
-          status: "active",
-        }))
-      );
+    toast("Rebalancing queued & active jobs across worker nodes…", "loading");
+    try {
+      const res = await api.cluster.rebalance();
+      if (Array.isArray(res?.nodes)) setNodes(res.nodes as GpuNode[]);
+      if (res?.summary) setSummary(res.summary);
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      toast(res?.message || "Cluster workload rebalanced!", "success");
+    } catch (err: any) {
+      toast(err?.message || "Failed to rebalance cluster queues", "error");
+    } finally {
       setIsRebalancing(false);
-      toast("GPU cluster load balanced across all 4 worker nodes!", "success");
-    }, 1800);
+    }
   };
 
-  const handleFlushCache = () => {
+  const handleFlushCache = async () => {
     setIsFlushing(true);
-    toast("Purging stale intermediate tensor activation checkpoints…", "loading");
-    setTimeout(() => {
-      setNodes((curr) =>
-        curr.map((n) => ({
-          ...n,
-          vramUsed: Math.max(12, Number((n.vramUsed * 0.82).toFixed(1))),
-        }))
-      );
+    toast("Flushing backend GC & tensor caches…", "loading");
+    try {
+      const res = await api.cluster.flush();
+      if (Array.isArray(res?.nodes)) setNodes(res.nodes as GpuNode[]);
+      if (res?.summary) setSummary(res.summary);
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      toast(res?.message || "Worker tensor cache flushed!", "success");
+    } catch (err: any) {
+      toast(err?.message || "Failed to flush cluster cache", "error");
+    } finally {
       setIsFlushing(false);
-      toast("GPU VRAM memory cache flushed successfully! 38.4 GB freed.", "success");
-    }, 1200);
+    }
   };
 
-  const handleRestartNode = (id: string) => {
-    toast(`Restarting compute daemon on ${id}…`, "info");
-    setTimeout(() => {
-      toast(`${id} operational in nominal thermal envelope.`, "success");
-    }, 1500);
+  const handleRestartNode = async (id: string, name: string) => {
+    setRestartingId(id);
+    toast(`Restarting compute worker ${name}…`, "info");
+    try {
+      const res = await api.cluster.restartNode(id);
+      if (Array.isArray(res?.nodes)) setNodes(res.nodes as GpuNode[]);
+      if (res?.summary) setSummary(res.summary);
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      toast(res?.message || `${name} restarted and verified.`, "success");
+    } catch (err: any) {
+      toast(err?.message || `Failed to restart ${name}`, "error");
+    } finally {
+      setRestartingId(null);
+    }
   };
 
   return (
@@ -197,11 +164,11 @@ export default function ClusterPage() {
       <div className="flex overflow-x-auto gap-2 pb-1 snap-x snap-mandatory no-scrollbar sm:grid sm:grid-cols-2 md:grid-cols-4 sm:gap-4 -mx-2.5 px-2.5 sm:mx-0 sm:px-0">
         <Card className="w-[140px] sm:w-auto shrink-0 snap-start p-2.5 sm:p-4 bg-gradient-to-br from-surface to-canvas/40 border-line">
           <div className="text-[11px] sm:text-[12px] text-muted flex items-center gap-1 truncate">
-            <Cpu size={14} className="text-primary shrink-0" /> Accelerators
+            <Cpu size={14} className="text-primary shrink-0" /> Workers / Cores
           </div>
-          <div className="text-[20px] sm:text-[28px] font-bold text-ink mt-0.5 sm:mt-1">4x A100</div>
+          <div className="text-[20px] sm:text-[28px] font-bold text-ink mt-0.5 sm:mt-1">{nodes.length} · {summary.cpu_cores ?? 4}c</div>
           <div className="text-[10px] sm:text-[11.5px] text-emerald-700 font-medium mt-0.5 flex items-center gap-1 truncate">
-            <CheckCircle2 size={12} /> 100% Online
+            <CheckCircle2 size={12} /> {String(summary.active_backend || "geosrnet").toUpperCase()} Ready
           </div>
         </Card>
 
@@ -210,28 +177,28 @@ export default function ClusterPage() {
             <Activity size={14} className="text-[#0F8C7F] shrink-0" /> Aggregate Load
           </div>
           <div className="text-[20px] sm:text-[28px] font-bold text-ink mt-0.5 sm:mt-1">{avgUtil}%</div>
-          <div className="text-[10px] sm:text-[11.5px] text-muted mt-0.5 truncate">Balanced Tensor</div>
+          <div className="text-[10px] sm:text-[11.5px] text-muted mt-0.5 truncate">{summary.active_jobs ?? 0} Active Jobs</div>
         </Card>
 
         <Card className="w-[155px] sm:w-auto shrink-0 snap-start p-2.5 sm:p-4 bg-gradient-to-br from-surface to-canvas/40 border-line">
           <div className="text-[11px] sm:text-[12px] text-muted flex items-center gap-1 truncate">
-            <HardDrive size={14} className="text-amber-600 shrink-0" /> VRAM Consumed
+            <HardDrive size={14} className="text-amber-600 shrink-0" /> Host Memory
           </div>
           <div className="text-[20px] sm:text-[28px] font-bold text-ink mt-0.5 sm:mt-1">
-            {totalVramUsed.toFixed(1)} <span className="text-[13px] sm:text-[16px] text-muted font-normal">/ {totalVram}GB</span>
+            {Number(summary.ram_used_gb ?? totalVramUsed).toFixed(1)} <span className="text-[13px] sm:text-[16px] text-muted font-normal">/ {Number(summary.ram_total_gb ?? totalVram).toFixed(0)}GB</span>
           </div>
-          <div className="text-[10px] sm:text-[11.5px] text-muted mt-0.5 truncate">HBM2e Memory</div>
+          <div className="text-[10px] sm:text-[11.5px] text-muted mt-0.5 truncate">Device: {String(summary.device || "cpu").toUpperCase()}</div>
         </Card>
 
         <Card className="w-[145px] sm:w-auto shrink-0 snap-start p-2.5 sm:p-4 bg-gradient-to-br from-surface to-canvas/40 border-line">
           <div className="text-[11px] sm:text-[12px] text-muted flex items-center gap-1 truncate">
-            <Zap size={14} className="text-yellow-600 shrink-0" /> Power Draw
+            <Zap size={14} className="text-yellow-600 shrink-0" /> Completed Runs
           </div>
           <div className="text-[20px] sm:text-[28px] font-bold text-ink mt-0.5 sm:mt-1">
-            {totalPower} <span className="text-[13px] sm:text-[16px] text-muted font-normal">/ 1.6kW</span>
+            {summary.completed_jobs ?? 0} <span className="text-[13px] sm:text-[16px] text-muted font-normal">/ {summary.total_jobs ?? 0}</span>
           </div>
           <div className="text-[10px] sm:text-[11.5px] text-emerald-700 font-medium mt-0.5 flex items-center gap-1 truncate">
-            <ShieldCheck size={12} /> Nominal
+            <ShieldCheck size={12} /> {totalPower}W · {maxPowerKw}kW Est.
           </div>
         </Card>
       </div>
@@ -285,13 +252,14 @@ export default function ClusterPage() {
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
-                      handleRestartNode(n.name);
+                      handleRestartNode(n.id, n.name);
                     }}
-                    title="Cycle compute process"
-                    className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg border border-line text-muted hover:text-ink hover:bg-canvas grid place-items-center transition shrink-0"
+                    disabled={restartingId === n.id}
+                    title="Restart compute worker"
+                    className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg border border-line text-muted hover:text-ink hover:bg-canvas grid place-items-center transition shrink-0 disabled:opacity-50"
                   >
-                    <RefreshCw size={12} className="sm:hidden" />
-                    <RefreshCw size={14} className="hidden sm:block" />
+                    <RefreshCw size={12} className={cn("sm:hidden", restartingId === n.id && "animate-spin")} />
+                    <RefreshCw size={14} className={cn("hidden sm:block", restartingId === n.id && "animate-spin")} />
                   </button>
                 </div>
 
@@ -369,14 +337,24 @@ export default function ClusterPage() {
       <Card className="p-5">
         <h3 className="text-[16px] font-semibold text-ink mb-3 flex items-center gap-2">
           <Terminal size={17} className="text-primary" />
-          NVIDIA DCGM Diagnostic &amp; Interconnect Status
+          Live PyTorch &amp; GeoSRNet Worker Telemetry
         </h3>
         <div className="rounded-lg bg-[#0E1626] p-4 text-[#A7ADB3] font-mono text-[12px] space-y-1 overflow-x-auto">
-          <div className="text-emerald-400">● [DCGM-DAEMON]: NVIDIA Driver 535.129.03 · CUDA 12.2 · NCCL 2.18.3 active</div>
-          <div>✓ [NVLINK-TOPOLOGY]: NVLink 3.0 Full Mesh detected across GPU 0, 1, 2, 3 (600 GB/s bidirectional)</div>
-          <div>✓ [ECC-CHECK]: 0 single-bit, 0 double-bit memory errors detected in past 168 hours</div>
-          <div>✓ [PRECISION-UNIT]: FP16 Tensor Cores &amp; BF16 Matrix Multiplication units operational</div>
-          <div className="text-[#E4A52E]">● [SCHEDULER-QUEUE]: High-priority preemption active for Mission Ladakh Border Infrastructure</div>
+          <div className="text-emerald-400">
+            ● [INFERENCE-ENGINE]: backend={String(summary.active_backend || "geosrnet")} · device={String(summary.device || "cpu")} · weights_verified={String(Boolean(summary.weights_sha256_verified))}
+          </div>
+          <div>
+            ✓ [HOST-MEMORY]: {summary.ram_used_gb ?? 0} GB used / {summary.ram_total_gb ?? 0} GB physical RAM · {summary.cpu_cores ?? 4} CPU threads
+          </div>
+          <div>
+            ✓ [DISK-STORAGE]: {summary.disk_used_gb ?? 0} GB used / {summary.disk_total_gb ?? 0} GB total volume
+          </div>
+          <div>
+            ✓ [USER-PIPELINE]: {summary.completed_jobs ?? 0} completed · {summary.active_jobs ?? 0} active · {summary.total_jobs ?? 0} total jobs
+          </div>
+          <div className="text-[#E4A52E]">
+            ● [CACHE-SYNC]: last_flush={summary.last_flush_at || "none"} · last_rebalance={summary.last_rebalance_at || "none"}
+          </div>
         </div>
       </Card>
     </div>

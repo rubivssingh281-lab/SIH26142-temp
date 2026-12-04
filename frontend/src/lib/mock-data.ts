@@ -33,7 +33,7 @@ export const MODEL_OPTIONS: ModelOption[] = [
   { key: "gan", name: "GAN", description: "Generative Adversarial Networks for sharp detail reconstruction", avg_time: "~ 18 min", accuracy: "excellent" },
   { key: "diffusion", name: "Diffusion", description: "Diffusion models for high fidelity and texture generation", avg_time: "~ 24 min", accuracy: "excellent" },
   { key: "transformer", name: "Transformer", description: "Vision Transformers for global context understanding", avg_time: "~ 22 min", accuracy: "good" },
-  { key: "cnn", name: "CNN", description: "Convolutional Neural Networks for fast super-resolution", avg_time: "~ 12 min", accuracy: "fair" },
+  { key: "cnn", name: "CNN (GeoSRNet ×4)", description: "EDSR-lite 4× residual CNN (502K params · 38.99 dB synthetic PSNR)", avg_time: "~ 12 min", accuracy: "excellent" },
 ];
 
 export const DASHBOARD: DashboardResponse = {

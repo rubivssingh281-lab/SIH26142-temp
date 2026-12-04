@@ -21,6 +21,10 @@ import {
   SlidersHorizontal,
   ClipboardList,
   Eye,
+  Trash2,
+  AlertTriangle,
+  ShieldAlert,
+  CheckCircle2,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useFetch } from "@/lib/useFetch";
@@ -35,11 +39,18 @@ import { cn } from "@/lib/utils";
 export default function ProjectsPage() {
   const router = useRouter();
   const [category, setCategory] = useState("All");
+  const [sort, setSort] = useState("recent");
   const [q, setQ] = useState("");
   const [view, setView] = useState<"grid" | "list">("grid");
   const [page, setPage] = useState(1);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>("ladakh-border-infrastructure");
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+
+  // Two-layer project deletion modal states
+  const [projectToDelete, setProjectToDelete] = useState<Project | null>(null);
+  const [deleteStep, setDeleteStep] = useState<1 | 2>(1);
+  const [confirmDeleteInput, setConfirmDeleteInput] = useState("");
+  const [deletingProject, setDeletingProject] = useState(false);
 
   // New Project form states
   const [newProjectName, setNewProjectName] = useState("");
@@ -47,9 +58,49 @@ export default function ProjectsPage() {
   const [newProjectDescription, setNewProjectDescription] = useState("");
   const [newProjectArea, setNewProjectArea] = useState("1450");
 
-  const { data, error, loading } = useFetch(() => api.getProjects({ category, q }), [category, q]);
+  const { data, error, loading, refetch } = useFetch(
+    () => api.getProjects({ category, q, sort, page }),
+    [category, q, sort, page]
+  );
 
-  const handleCreateProject = (e: React.FormEvent) => {
+  const requestDeleteProject = (proj: Project) => {
+    setProjectToDelete(proj);
+    setDeleteStep(1);
+    setConfirmDeleteInput("");
+  };
+
+  const handleConfirmTwoLayerDelete = async () => {
+    if (!projectToDelete) return;
+    if (confirmDeleteInput.trim() !== projectToDelete.name.trim()) {
+      toast(`Type "${projectToDelete.name}" exactly to confirm deletion.`, "error");
+      return;
+    }
+    setDeletingProject(true);
+    try {
+      await api.deleteProject(projectToDelete.id, confirmDeleteInput.trim());
+      const activeSaved = localStorage.getItem("bhudristi_selected_project");
+      if (activeSaved === projectToDelete.name) {
+        localStorage.setItem("bhudristi_selected_project", "All Projects");
+        window.dispatchEvent(new CustomEvent("bhudristi-project-changed", { detail: "All Projects" }));
+      }
+      if (selectedProjectId === projectToDelete.id) {
+        setSelectedProjectId(null);
+      }
+      window.dispatchEvent(new Event("bhudristi-projects-updated"));
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      toast(`Project "${projectToDelete.name}" permanently deleted.`, "success");
+      setProjectToDelete(null);
+      setConfirmDeleteInput("");
+      setDeleteStep(1);
+      refetch();
+    } catch (err: any) {
+      toast(err?.message || "Failed to delete project", "error");
+    } finally {
+      setDeletingProject(false);
+    }
+  };
+
+  const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProjectName.trim()) {
       toast("Please enter a project name", "error");
@@ -57,14 +108,25 @@ export default function ProjectsPage() {
     }
 
     const name = newProjectName.trim();
-    localStorage.setItem("bhudristi_selected_project", name);
-    setShowCreateModal(false);
-    toast(`Mission project "${name}" created and set as active workspace!`, "success");
-    setNewProjectName("");
-    setNewProjectDescription("");
-    setTimeout(() => {
-      router.push("/dashboard");
-    }, 800);
+    try {
+      await api.createProject({
+        name,
+        category: newProjectCategory,
+        description: newProjectDescription.trim(),
+        total_area_km2: Number(newProjectArea) || 0,
+      });
+      localStorage.setItem("bhudristi_selected_project", name);
+      window.dispatchEvent(new Event("bhudristi-projects-updated"));
+      window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+      window.dispatchEvent(new CustomEvent("bhudristi-project-changed", { detail: name }));
+      setShowCreateModal(false);
+      toast(`Project "${name}" created in database and set as active workspace!`, "success");
+      setNewProjectName("");
+      setNewProjectDescription("");
+      refetch();
+    } catch (err: any) {
+      toast(err?.message || "Failed to create project", "error");
+    }
   };
 
   const handleOpenProject = (name: string) => {
@@ -98,7 +160,18 @@ export default function ProjectsPage() {
         </div>
         <div className="flex items-center gap-2">
           <div className="relative">
-            <select className="select w-[130px] sm:w-[150px] h-9 sm:h-11 text-[12px] sm:text-[14px]"><option>Recent</option><option>Name</option><option>Area</option></select>
+            <select
+              value={sort}
+              onChange={(e) => {
+                setSort(e.target.value);
+                setPage(1);
+              }}
+              className="select w-[130px] sm:w-[150px] h-9 sm:h-11 text-[12px] sm:text-[14px]"
+            >
+              <option value="recent">Recent</option>
+              <option value="name">Name</option>
+              <option value="area">Area</option>
+            </select>
             <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
           </div>
           <div className="inline-flex rounded-lg border border-line-strong p-0.5 sm:p-1 gap-1 shrink-0">
@@ -128,14 +201,15 @@ export default function ProjectsPage() {
       {loading && !data ? <LoadingState /> : error ? <ErrorState error={error} /> : data && (
         <>
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5 items-start">
-            {data.projects.map((p) => {
-              const isSelected = p.id === selectedProjectId;
+            {data.projects.map((p, idx) => {
+              const isSelected = selectedProjectId ? p.id === selectedProjectId : idx === 0;
               return isSelected ? (
                 <FeaturedCard
                   key={p.id}
                   p={p}
                   onOpen={() => handleOpenProject(p.name)}
                   onToggle={() => handleToggleSelect(p.id)}
+                  onDelete={() => requestDeleteProject(p)}
                 />
               ) : (
                 <CompactCard
@@ -143,23 +217,23 @@ export default function ProjectsPage() {
                   p={p}
                   onSelect={() => setSelectedProjectId(p.id)}
                   onOpen={() => handleOpenProject(p.name)}
+                  onDelete={() => requestDeleteProject(p)}
                 />
               );
             })}
           </div>
 
-          {/* Pagination */}
-          <div className="flex items-center justify-center gap-1.5 pt-4">
-            <PageBtn onClick={() => setPage((p) => Math.max(1, p - 1))}><ChevronLeft size={15} /></PageBtn>
-            {[1, 2, 3, 4, 5].map((n) => (
-              <PageBtn key={n} active={n === page} onClick={() => setPage(n)}>
-                {n}
-              </PageBtn>
-            ))}
-            <span className="px-1 text-muted">…</span>
-            <PageBtn onClick={() => setPage(10)}>10</PageBtn>
-            <PageBtn onClick={() => setPage((p) => Math.min(10, p + 1))}><ChevronRight size={15} /></PageBtn>
-          </div>
+          {data.total > 12 && (
+            <div className="flex items-center justify-center gap-1.5 pt-4">
+              <PageBtn onClick={() => setPage((p) => Math.max(1, p - 1))}><ChevronLeft size={15} /></PageBtn>
+              {Array.from({ length: Math.max(1, Math.ceil(data.total / 12)) }, (_, idx) => idx + 1).map((n) => (
+                <PageBtn key={n} active={n === page} onClick={() => setPage(n)}>
+                  {n}
+                </PageBtn>
+              ))}
+              <PageBtn onClick={() => setPage((p) => Math.min(Math.ceil(data.total / 12), p + 1))}><ChevronRight size={15} /></PageBtn>
+            </div>
+          )}
         </>
       )}
 
@@ -255,6 +329,148 @@ export default function ProjectsPage() {
           </div>
         </div>
       )}
+
+      {/* TWO-LAYER PROJECT DELETION CONFIRMATION MODAL */}
+      {projectToDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-150"
+          onClick={() => {
+            if (!deletingProject) {
+              setProjectToDelete(null);
+              setDeleteStep(1);
+              setConfirmDeleteInput("");
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-red-200 bg-surface p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-red-100 pb-3">
+              <div className="flex items-center gap-2.5 text-red-600">
+                {deleteStep === 1 ? <AlertTriangle size={22} /> : <ShieldAlert size={22} />}
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-red-500">
+                    Confirmation Layer {deleteStep} of 2
+                  </div>
+                  <h3 className="text-[17px] font-semibold text-ink">
+                    {deleteStep === 1 ? "Delete Observation Project?" : "Type Project Name to Confirm"}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingProject}
+                onClick={() => {
+                  setProjectToDelete(null);
+                  setDeleteStep(1);
+                  setConfirmDeleteInput("");
+                }}
+                className="h-8 w-8 rounded-lg hover:bg-canvas grid place-items-center text-muted hover:text-ink transition disabled:opacity-40"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {deleteStep === 1 ? (
+              <>
+                <div className="rounded-xl border border-red-200 bg-red-50/70 p-3.5 text-[13px] text-red-900 space-y-1.5">
+                  <p className="font-semibold">
+                    Are you sure you want to delete project &ldquo;{projectToDelete.name}&rdquo;?
+                  </p>
+                  <p className="text-[12px] text-red-800/90 leading-relaxed">
+                    This alert confirms that deleting this project will permanently remove its workspace configuration,{" "}
+                    <strong>{projectToDelete.jobs} associated job(s)</strong>, and{" "}
+                    <strong>{projectToDelete.total_area_km2.toLocaleString()} km²</strong> AOI history. This action cannot be undone.
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProjectToDelete(null);
+                      setDeleteStep(1);
+                    }}
+                    className="h-10 px-4 rounded-lg border border-line bg-surface text-[13px] font-medium text-ink hover:bg-canvas transition"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteStep(2)}
+                    className="h-10 px-4 rounded-lg bg-red-600 text-white text-[13px] font-semibold hover:bg-red-700 shadow-sm transition"
+                  >
+                    Yes, Continue to Step 2 →
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="space-y-2.5 text-[13px] text-ink-soft">
+                  <p>
+                    For final verification, type the exact project name{" "}
+                    <span className="inline-block rounded bg-red-50 border border-red-200 px-1.5 py-0.5 font-mono font-bold text-red-700 select-all">
+                      {projectToDelete.name}
+                    </span>{" "}
+                    below to permanently delete it:
+                  </p>
+                  <input
+                    type="text"
+                    value={confirmDeleteInput}
+                    onChange={(e) => setConfirmDeleteInput(e.target.value)}
+                    placeholder={`Type "${projectToDelete.name}"`}
+                    autoFocus
+                    className="h-10 w-full rounded-lg border border-red-300 bg-white px-3 text-[13px] font-mono text-ink outline-none focus:border-red-600 focus:ring-2 focus:ring-red-500/15"
+                  />
+                  {confirmDeleteInput.trim() === projectToDelete.name.trim() && (
+                    <div className="flex items-center gap-1.5 text-[12px] font-medium text-emerald-700">
+                      <CheckCircle2 size={14} /> Project name matches — ready to delete.
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={deletingProject}
+                    onClick={() => {
+                      setDeleteStep(1);
+                      setConfirmDeleteInput("");
+                    }}
+                    className="h-10 px-3.5 rounded-lg border border-line bg-surface text-[13px] font-medium text-ink-soft hover:bg-canvas transition disabled:opacity-40"
+                  >
+                    ← Back
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={deletingProject}
+                      onClick={() => {
+                        setProjectToDelete(null);
+                        setDeleteStep(1);
+                        setConfirmDeleteInput("");
+                      }}
+                      className="h-10 px-4 rounded-lg border border-line bg-surface text-[13px] font-medium text-ink hover:bg-canvas transition disabled:opacity-40"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingProject || confirmDeleteInput.trim() !== projectToDelete.name.trim()}
+                      onClick={handleConfirmTwoLayerDelete}
+                      className="h-10 px-4 rounded-lg bg-red-600 text-white text-[13px] font-semibold hover:bg-red-700 shadow-sm transition disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+                    >
+                      <Trash2 size={14} />
+                      {deletingProject ? "Deleting…" : "Permanently Delete"}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -263,30 +479,19 @@ function FeaturedCard({
   p,
   onOpen,
   onToggle,
+  onDelete,
 }: {
   p: Project;
   onOpen: () => void;
   onToggle?: () => void;
+  onDelete?: () => void;
 }) {
-  const runs =
-    p.recent_runs && p.recent_runs.length > 0
-      ? p.recent_runs
-      : [
-          { date: "17 May", status: "completed" },
-          { date: "18 May", status: "completed" },
-          { date: "19 May", status: "failed" },
-          { date: "20 May", status: "completed" },
-          { date: "21 May", status: "queued" },
-        ];
+  const runs = p.recent_runs && p.recent_runs.length > 0 ? p.recent_runs : [];
 
   const team =
     p.team && p.team.length > 0
       ? p.team
-      : [
-          { initials: "AP", name: "Ananya Patel", color: "#D6532B" },
-          { initials: "RK", name: "Ravi Kumar", color: "#0F8C7F" },
-          { initials: "SS", name: "Sneha Singh", color: "#64748B" },
-        ];
+      : [{ initials: "OP", name: "Workspace Owner", color: "#D6532B" }];
 
   return (
     <Card className="rounded-2xl border border-line bg-surface overflow-hidden flex flex-col shadow-xs ring-1 ring-primary/25 transition-all duration-200">
@@ -320,26 +525,30 @@ function FeaturedCard({
 
           <div className="mt-5">
             <div className="text-[13px] font-semibold text-ink mb-3">Recent Job Runs</div>
-            <div className="flex items-center px-1">
-              {runs.map((r, i) => (
-                <div key={i} className="flex-1 flex flex-col items-center relative">
-                  {i < runs.length - 1 && (
-                    <div className="absolute top-[7px] left-1/2 w-full h-[2px] bg-[#99D5CF]" />
-                  )}
-                  <span
-                    className={cn(
-                      "relative z-10 h-3.5 w-3.5 rounded-full border-2 border-white shadow-2xs",
-                      r.status === "completed"
-                        ? "bg-[#D97706]"
-                        : r.status === "failed"
-                        ? "bg-[#E11D48]"
-                        : "bg-[#D1D5DB]"
+            {runs.length === 0 ? (
+              <div className="text-[12px] text-muted py-1.5">No enhancement jobs executed yet.</div>
+            ) : (
+              <div className="flex items-center px-1">
+                {runs.map((r, i) => (
+                  <div key={i} className="flex-1 flex flex-col items-center relative">
+                    {i < runs.length - 1 && (
+                      <div className="absolute top-[7px] left-1/2 w-full h-[2px] bg-[#99D5CF]" />
                     )}
-                  />
-                  <span className="text-[11px] text-muted mt-2 whitespace-nowrap">{r.date}</span>
-                </div>
-              ))}
-            </div>
+                    <span
+                      className={cn(
+                        "relative z-10 h-3.5 w-3.5 rounded-full border-2 border-white shadow-2xs",
+                        r.status === "completed"
+                          ? "bg-[#D97706]"
+                          : r.status === "failed"
+                          ? "bg-[#E11D48]"
+                          : "bg-[#D1D5DB]"
+                      )}
+                    />
+                    <span className="text-[11px] text-muted mt-2 whitespace-nowrap">{r.date}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -357,21 +566,33 @@ function FeaturedCard({
                   {t.initials}
                 </span>
               ))}
-              <span className="h-8 w-8 rounded-full ring-2 ring-white bg-[#F3F4F6] grid place-items-center text-[11px] font-semibold text-ink-soft shadow-2xs select-none">
-                +2
-              </span>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpen();
-            }}
-            className="inline-flex items-center gap-2 h-10 px-4 sm:px-5 rounded-lg bg-[#D2691E] hover:bg-[#b85816] text-white text-[13.5px] font-semibold shadow-xs transition cursor-pointer shrink-0"
-          >
-            Open Project <ExternalLink size={15} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onDelete && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDelete();
+                }}
+                title="Delete project (two-step confirmation)"
+                className="inline-flex items-center justify-center h-10 w-10 rounded-lg border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-600 transition cursor-pointer shrink-0"
+              >
+                <Trash2 size={16} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpen();
+              }}
+              className="inline-flex items-center gap-2 h-10 px-4 sm:px-5 rounded-lg bg-[#D2691E] hover:bg-[#b85816] text-white text-[13.5px] font-semibold shadow-xs transition cursor-pointer shrink-0"
+            >
+              Open Project <ExternalLink size={15} />
+            </button>
+          </div>
         </div>
       </div>
     </Card>
@@ -382,10 +603,12 @@ function CompactCard({
   p,
   onSelect,
   onOpen,
+  onDelete,
 }: {
   p: Project;
   onSelect: () => void;
   onOpen: () => void;
+  onDelete: () => void;
 }) {
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -445,6 +668,15 @@ function CompactCard({
               className="w-full text-left px-2.5 py-1.5 rounded-md hover:bg-canvas flex items-center gap-2 text-ink-soft"
             >
               <ClipboardList size={13} /> Validation Reports
+            </button>
+            <button
+              onClick={() => {
+                setMenuOpen(false);
+                onDelete();
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-md hover:bg-red-50 flex items-center gap-2 text-red-600 font-medium"
+            >
+              <Trash2 size={13} /> Delete Project
             </button>
           </div>
         )}

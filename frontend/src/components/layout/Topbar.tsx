@@ -28,11 +28,11 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
-import { PROJECTS } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
 import { toast } from "@/components/ui/Toast";
 import { api } from "@/lib/api";
 import { logoutUser, useCurrentUser } from "@/lib/auth";
+import type { Project } from "@/lib/types";
 
 const CRUMBS: Record<string, string[]> = {
   "/dashboard": ["Projects", "Ladakh Border Infrastructure", "SR_v2", "Dashboard"],
@@ -55,59 +55,6 @@ export interface NotificationItem {
   tag?: string;
 }
 
-const INITIAL_NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: "notif-1",
-    type: "success",
-    title: "Job SR_v2_20240521 Completed",
-    message: "Super-resolution ×4 completed (2.5 m/pixel) for Ladakh Border Infrastructure.",
-    time: "5m ago",
-    read: false,
-    href: "/comparison?job=SR_v2_20240520_1030",
-    tag: "Processing",
-  },
-  {
-    id: "notif-2",
-    type: "info",
-    title: "GPU Worker Cluster Allocation",
-    message: "High-priority queue active. 4x A100 GPUs assigned to regional satellite batch.",
-    time: "24m ago",
-    read: false,
-    href: "/queue",
-    tag: "Compute",
-  },
-  {
-    id: "notif-3",
-    type: "warning",
-    title: "Cloud Cover Threshold Alert",
-    message: "Scene B02/B04 detected 18% cloud cover. Auto-masking applied successfully.",
-    time: "1h ago",
-    read: false,
-    href: "/validation?job=SR_v2_20240520_1030",
-    tag: "Preprocessing",
-  },
-  {
-    id: "notif-4",
-    type: "success",
-    title: "Validation Report Ready",
-    message: "Quality validation report exported (PSNR: 34.2 dB, SSIM: 0.892).",
-    time: "3h ago",
-    read: true,
-    href: "/validation?job=SR_v2_20240520_1030",
-    tag: "Reports",
-  },
-  {
-    id: "notif-5",
-    type: "alert",
-    title: "Storage Usage Warning",
-    message: "2.41 TB of 10.0 TB consumed. 48 satellite jobs currently archived.",
-    time: "1d ago",
-    read: true,
-    href: "/settings",
-    tag: "System",
-  },
-];
-
 type MenuType = "project" | "notifications" | "user" | null;
 
 interface TopbarProps {
@@ -123,9 +70,10 @@ export function Topbar({ onOpenMobileMenu, sidebarCollapsed = false, onToggleSid
   const topbarRef = useRef<HTMLDivElement>(null);
 
   const [openMenu, setOpenMenu] = useState<MenuType>(null);
-  const [selectedProject, setSelectedProject] = useState(PROJECTS[0].name);
+  const [projectsList, setProjectsList] = useState<Project[]>([]);
+  const [selectedProject, setSelectedProject] = useState("All Projects");
   const [projectSearch, setProjectSearch] = useState("");
-  const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [notifTab, setNotifTab] = useState<"all" | "unread">("all");
   const [testingSmtp, setTestingSmtp] = useState(false);
 
@@ -133,26 +81,46 @@ export function Topbar({ onOpenMobileMenu, sidebarCollapsed = false, onToggleSid
   const refreshNotifications = async () => {
     try {
       const data = await api.notifications.list();
-      if (Array.isArray(data) && data.length > 0) {
+      if (Array.isArray(data)) {
         setNotifications(data);
       }
     } catch {
-      // Keep existing local notifications
+      // Ignore transient network errors
+    }
+  };
+
+  // Load real projects from backend DB
+  const refreshProjects = async () => {
+    try {
+      const res = await api.getProjects();
+      if (res && Array.isArray(res.projects)) {
+        setProjectsList(res.projects);
+      }
+    } catch {
+      // Ignore transient network errors
     }
   };
 
   useEffect(() => {
     refreshNotifications();
-    const interval = setInterval(refreshNotifications, 15000);
-    return () => clearInterval(interval);
+    refreshProjects();
+    const interval = setInterval(refreshNotifications, 10000);
+    const onNotifUpdate = () => refreshNotifications();
+    const onProjUpdate = () => refreshProjects();
+    window.addEventListener("bhudristi-notifications-updated", onNotifUpdate);
+    window.addEventListener("bhudristi-projects-updated", onProjUpdate);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("bhudristi-notifications-updated", onNotifUpdate);
+      window.removeEventListener("bhudristi-projects-updated", onProjUpdate);
+    };
   }, []);
 
   // Load saved project preference on mount
   useEffect(() => {
     const saved = localStorage.getItem("bhudristi_selected_project");
     if (saved) {
-      const match = PROJECTS.find((p) => p.name === saved || p.id === saved);
-      if (match) setSelectedProject(match.name);
+      setSelectedProject(saved);
     }
   }, []);
 
@@ -190,12 +158,12 @@ export function Topbar({ onOpenMobileMenu, sidebarCollapsed = false, onToggleSid
   const unreadCount = useMemo(() => notifications.filter((n) => !n.read).length, [notifications]);
 
   const filteredProjects = useMemo(() => {
-    if (!projectSearch.trim()) return PROJECTS;
+    if (!projectSearch.trim()) return projectsList;
     const q = projectSearch.toLowerCase();
-    return PROJECTS.filter(
+    return projectsList.filter(
       (p) => p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q)
     );
-  }, [projectSearch]);
+  }, [projectSearch, projectsList]);
 
   const filteredNotifications = useMemo(() => {
     if (notifTab === "unread") return notifications.filter((n) => !n.read);
@@ -206,12 +174,15 @@ export function Topbar({ onOpenMobileMenu, sidebarCollapsed = false, onToggleSid
     setOpenMenu((prev) => (prev === menu ? null : menu));
     if (menu === "notifications") {
       refreshNotifications();
+    } else if (menu === "project") {
+      refreshProjects();
     }
   };
 
   const handleSelectProject = (projectName: string) => {
     setSelectedProject(projectName);
     localStorage.setItem("bhudristi_selected_project", projectName);
+    window.dispatchEvent(new CustomEvent("bhudristi-project-changed", { detail: projectName }));
     setOpenMenu(null);
     toast(`Active project switched to "${projectName}"`, "info");
   };
@@ -246,7 +217,7 @@ export function Topbar({ onOpenMobileMenu, sidebarCollapsed = false, onToggleSid
     setNotifications([]);
     setOpenMenu(null);
     try {
-      await api.notifications.markAllRead();
+      await api.notifications.clearAll();
     } catch {}
     toast("All notifications cleared", "info");
   };
@@ -346,7 +317,7 @@ export function Topbar({ onOpenMobileMenu, sidebarCollapsed = false, onToggleSid
                   <Briefcase size={16} className="text-primary" />
                   <span className="text-[13.5px] font-semibold text-ink">Observation Projects</span>
                 </div>
-                <span className="text-[11px] text-muted">{PROJECTS.length} available</span>
+                <span className="text-[11px] text-muted">{projectsList.length} available</span>
               </div>
 
               {/* Search input */}
@@ -364,6 +335,17 @@ export function Topbar({ onOpenMobileMenu, sidebarCollapsed = false, onToggleSid
 
               {/* Project list */}
               <div className="max-h-[250px] overflow-y-auto space-y-1 pr-1">
+                <button
+                  type="button"
+                  onClick={() => handleSelectProject("All Projects")}
+                  className={cn(
+                    "w-full flex items-center justify-between rounded-lg p-2 text-left transition text-[12.5px]",
+                    selectedProject === "All Projects" ? "bg-primary-50 text-primary font-semibold" : "hover:bg-canvas text-ink-soft"
+                  )}
+                >
+                  <span>All Projects (Account Overview)</span>
+                  {selectedProject === "All Projects" && <Check size={14} className="text-primary" />}
+                </button>
                 {filteredProjects.map((p) => {
                   const isSelected = p.name === selectedProject;
                   return (

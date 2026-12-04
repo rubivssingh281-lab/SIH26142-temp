@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { applyDarkMode, DARK_MODE_STORAGE_KEY } from "./theme";
 
 export interface AuthUser {
   id: string | number;
@@ -94,7 +95,7 @@ export function getEffectiveUser(): CurrentUserProfile {
       clearance_level: "Level 3 - Confidential",
       region: "New Delhi, India",
       lastLogin: "Active Session",
-      darkMode: false,
+      darkMode: typeof window !== "undefined" ? localStorage.getItem(DARK_MODE_STORAGE_KEY) === "true" : false,
       emailDigest: "Daily",
       landingPage: "Dashboard",
       timezone: "(GMT+05:30) Asia/Kolkata (IST)",
@@ -147,7 +148,7 @@ export function getEffectiveUser(): CurrentUserProfile {
     clearance_level: "Level 3 - Confidential",
     region: "New Delhi, India",
     lastLogin: "Active Session",
-    darkMode: false,
+    darkMode: localStorage.getItem(DARK_MODE_STORAGE_KEY) === "true",
     emailDigest: "Daily",
     landingPage: "Dashboard",
     timezone: "(GMT+05:30) Asia/Kolkata (IST)",
@@ -167,6 +168,9 @@ export function updateCurrentUser(updates: Partial<CurrentUserProfile>): Current
   try {
     localStorage.setItem("bhudristi_user", JSON.stringify(updated));
     localStorage.setItem("ip-sakti-user", JSON.stringify(updated));
+    if (updates.darkMode !== undefined) {
+      applyDarkMode(Boolean(updated.darkMode));
+    }
     window.dispatchEvent(new CustomEvent("bhudristi-user-updated", { detail: updated }));
   } catch (e) {
     console.warn("Could not save updated user to localStorage:", e);
@@ -258,6 +262,7 @@ export function setBrowserSession(token: string, user?: AuthUser | null) {
 
     localStorage.setItem("bhudristi_user", JSON.stringify(fullUser));
     localStorage.setItem("ip-sakti-user", JSON.stringify(fullUser));
+    applyDarkMode(fullUser.darkMode);
     window.dispatchEvent(new CustomEvent("bhudristi-user-updated", { detail: fullUser }));
   }
 
@@ -494,5 +499,48 @@ export const authApi = {
 
   async me() {
     return authFetch<AuthUser & { is_authenticated: boolean }>("/api/v1/auth/me");
+  },
+
+  async updateProfile(payload: Partial<AuthUser>) {
+    const res = await authFetch<{ status: string; user: AuthUser }>("/api/v1/auth/profile", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    if (res?.user) {
+      updateCurrentUser(res.user as Partial<CurrentUserProfile>);
+    }
+    return res;
+  },
+
+  async changePassword(current_password: string, new_password: string) {
+    return authFetch<{ status: string; message: string }>("/api/v1/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    });
+  },
+
+  async deactivateAccount(confirmation: string) {
+    return authFetch<{ status: string; message: string }>("/api/v1/auth/deactivate", {
+      method: "POST",
+      body: JSON.stringify({ confirmation }),
+    });
+  },
+
+  async sendPhoneOtp(phone: string) {
+    return authFetch<{ status: string; phone: string; message: string; dev_otp?: string }>("/api/v1/auth/phone/send-otp", {
+      method: "POST",
+      body: JSON.stringify({ phone }),
+    });
+  },
+
+  async verifyPhoneOtp(phone: string, otp: string) {
+    const res = await authFetch<{ status: string; phone: string; user: AuthUser }>("/api/v1/auth/phone/verify-otp", {
+      method: "POST",
+      body: JSON.stringify({ phone, otp }),
+    });
+    if (res?.user) {
+      updateCurrentUser(res.user as Partial<CurrentUserProfile>);
+    }
+    return res;
   },
 };

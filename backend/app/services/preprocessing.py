@@ -70,7 +70,10 @@ class RasterioPreprocessingService:
                         "transform": list(dataset.transform)[:6],
                         "width": dataset.width,
                         "height": dataset.height,
-                        "bands": list(dataset.descriptions[:4]) or ["B2", "B3", "B4", "B8"],
+                        "bands": [
+                            desc or fallback
+                            for desc, fallback in zip(dataset.descriptions[:4], ["B2", "B3", "B4", "B8"])
+                        ],
                         "nodata": dataset.nodata,
                         "georeferenced": True,
                     }

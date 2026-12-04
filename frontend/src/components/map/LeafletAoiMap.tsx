@@ -7,18 +7,15 @@ import {
   Unlock,
   Crosshair,
   Layers,
-  Square,
+  Move,
   Pentagon,
   RotateCcw,
   Navigation,
-  Check,
   MapPin,
-  Maximize2,
-  Minimize2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-// Ensure Leaflet default icons work in Next.js bundle
+// Ensure Leaflet default icons work cleanly in Next.js bundle
 delete (L.Icon.Default.prototype as any)._getIconUrl;
 L.Icon.Default.mergeOptions({
   iconRetinaUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png",
@@ -122,7 +119,7 @@ export function formatCoordinateString(lat: number, lng: number): string {
 
 export function calculatePolygonAreaKm2(coords: [number, number][]): number {
   if (coords.length < 3) return 0;
-  const R = 6371; // Earth radius in km
+  const R = 6371;
   const avgLat = (coords.reduce((sum, c) => sum + c[0], 0) / coords.length) * (Math.PI / 180);
   const cosAvgLat = Math.cos(avgLat);
 
@@ -151,31 +148,44 @@ interface LeafletAoiMapProps {
   className?: string;
   onAoiChange?: (aoi: AoiData) => void;
   initialPreset?: string;
+  initialCoordinates?: [number, number][];
 }
 
 export function LeafletAoiMap({
   className,
   onAoiChange,
   initialPreset = "ladakh",
+  initialCoordinates,
 }: LeafletAoiMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const polygonLayerRef = useRef<L.Polygon | null>(null);
-  const vertexMarkersRef = useRef<L.CircleMarker[]>([]);
+  const vertexMarkersRef = useRef<L.Marker[]>([]);
   const baseLayersRef = useRef<{ [key: string]: L.TileLayer }>({});
+
+  const seedCoords: [number, number][] = (() => {
+    if (initialCoordinates && initialCoordinates.length >= 3) return initialCoordinates;
+    const p = PRESET_REGIONS.find((r) => r.id === initialPreset) || PRESET_REGIONS[0];
+    return p.defaultPolygon;
+  })();
+
+  const coordsRef = useRef<[number, number][]>(seedCoords);
+  const onAoiChangeRef = useRef(onAoiChange);
+  onAoiChangeRef.current = onAoiChange;
 
   const [activePreset, setActivePreset] = useState(initialPreset);
   const [mapType, setMapType] = useState<"satellite" | "hybrid" | "street">("satellite");
   const [isLocked, setIsLocked] = useState(true);
-  const [activeTool, setActiveTool] = useState<"lock-center" | "polygon" | "box">("lock-center");
+  const [aoiSelected, setAoiSelected] = useState(false);
+  const [activeTool, setActiveTool] = useState<"edit" | "move-aoi" | "lock-center" | "polygon">("edit");
   const [mouseCoord, setMouseCoord] = useState<string>("34.2345° N, 77.5612° E");
   const [customPoints, setCustomPoints] = useState<[number, number][]>([]);
   const [currentAoi, setCurrentAoi] = useState<AoiData>(() => {
     const p = PRESET_REGIONS.find((r) => r.id === initialPreset) || PRESET_REGIONS[0];
-    const area = calculatePolygonAreaKm2(p.defaultPolygon);
-    const centroid = getCentroid(p.defaultPolygon);
+    const area = calculatePolygonAreaKm2(seedCoords);
+    const centroid = getCentroid(seedCoords);
     return {
-      coordinates: p.defaultPolygon,
+      coordinates: seedCoords,
       centroid,
       formattedLocation: formatCoordinateString(centroid.lat, centroid.lng),
       areaKm2: Number(area.toFixed(2)),
@@ -184,76 +194,202 @@ export function LeafletAoiMap({
     };
   });
 
-  // Render or update locked polygon & markers on the Leaflet map
-  const renderPolygonOnMap = useCallback((coords: [number, number][], locked: boolean) => {
-    if (!mapRef.current) return;
-    const map = mapRef.current;
+  const aoiSelectedRef = useRef(aoiSelected);
+  aoiSelectedRef.current = aoiSelected;
+  const activeToolRef = useRef(activeTool);
+  activeToolRef.current = activeTool;
+  const regionNameRef = useRef<string>(currentAoi.regionName || "Custom AOI");
+  regionNameRef.current = currentAoi.regionName || "Custom AOI";
 
-    // Remove existing layers
-    if (polygonLayerRef.current) {
-      polygonLayerRef.current.remove();
-      polygonLayerRef.current = null;
-    }
-    vertexMarkersRef.current.forEach((m) => m.remove());
-    vertexMarkersRef.current = [];
-
-    if (coords.length < 3) return;
-
-    // Draw styled GeoSR polygon
-    const poly = L.polygon(coords, {
-      color: "#D6532B", // Brand terracotta
-      weight: locked ? 2.5 : 1.5,
-      opacity: 0.95,
-      fillColor: "#D6532B",
-      fillOpacity: locked ? 0.32 : 0.18,
-      dashArray: locked ? undefined : "4, 4",
-    }).addTo(map);
-
-    polygonLayerRef.current = poly;
-
-    // Add glowing vertex nodes
-    coords.forEach(([lat, lng]) => {
-      const marker = L.circleMarker([lat, lng], {
-        radius: locked ? 4.5 : 3.5,
-        fillColor: "#ffffff",
-        fillOpacity: 1,
-        color: "#D6532B",
-        weight: 2,
-      }).addTo(map);
-      vertexMarkersRef.current.push(marker);
-    });
-  }, []);
-
-  // Update AOI and trigger callback
-  const commitAoi = useCallback((coords: [number, number][], locked: boolean, regionName?: string) => {
+  // Helper to build AoiData snapshot without recreating callbacks unnecessarily
+  const buildSnapshot = useCallback((coords: [number, number][], locked: boolean, regionName?: string): AoiData => {
     const area = calculatePolygonAreaKm2(coords);
     const centroid = getCentroid(coords);
-    const formatted = formatCoordinateString(centroid.lat, centroid.lng);
-    const data: AoiData = {
+    return {
       coordinates: coords,
       centroid,
-      formattedLocation: formatted,
+      formattedLocation: formatCoordinateString(centroid.lat, centroid.lng),
       areaKm2: Number(area.toFixed(2)),
       isLocked: locked,
-      regionName,
+      regionName: regionName || regionNameRef.current,
     };
-    setCurrentAoi(data);
-    setIsLocked(locked);
-    renderPolygonOnMap(coords, locked);
-    if (onAoiChange) {
-      onAoiChange(data);
-    }
-  }, [onAoiChange, renderPolygonOnMap]);
+  }, []);
 
-  // Initialize Map
+  // Live lightweight update during drag (updates polygon & stats without destroying marker handles mid-drag)
+  const syncLiveUiState = useCallback((coords: [number, number][], regionName?: string) => {
+    coordsRef.current = coords;
+    const snap = buildSnapshot(coords, true, regionName);
+    setCurrentAoi(snap);
+    setIsLocked(true);
+    onAoiChangeRef.current?.(snap);
+  }, [buildSnapshot]);
+
+  // Render polygon + draggable vertex markers + whole-AOI move drag handler
+  const renderPolygonOnMap = useCallback(
+    (coords: [number, number][], locked: boolean, selectedForMove: boolean) => {
+      const map = mapRef.current;
+      if (!map) return;
+
+      if (polygonLayerRef.current) {
+        polygonLayerRef.current.remove();
+        polygonLayerRef.current = null;
+      }
+      vertexMarkersRef.current.forEach((m) => m.remove());
+      vertexMarkersRef.current = [];
+
+      if (coords.length < 3) return;
+
+      const poly = L.polygon(coords, {
+        color: selectedForMove ? "#0F8C7F" : "#D6532B",
+        weight: selectedForMove ? 3 : locked ? 2.5 : 1.5,
+        opacity: 0.95,
+        fillColor: selectedForMove ? "#0F8C7F" : "#D6532B",
+        fillOpacity: selectedForMove ? 0.36 : locked ? 0.3 : 0.16,
+        dashArray: selectedForMove ? "6, 4" : locked ? undefined : "4, 4",
+        interactive: true,
+      }).addTo(map);
+
+      // Visual cursor feedback on the polygon element
+      const polyEl = poly.getElement() as HTMLElement | undefined;
+      if (polyEl) {
+        polyEl.style.cursor = selectedForMove ? "move" : "pointer";
+      }
+
+      // Click polygon to select / toggle whole-AOI move mode; drag directly to translate entire AOI
+      let isDraggingWhole = false;
+      let dragStartLatLng: L.LatLng | null = null;
+      let dragStartCoords: [number, number][] = [];
+      let didMoveDuringDrag = false;
+
+      const onDocOrMapMove = (ev: L.LeafletMouseEvent) => {
+        if (!isDraggingWhole || !dragStartLatLng) return;
+        const dLat = ev.latlng.lat - dragStartLatLng.lat;
+        const dLng = ev.latlng.lng - dragStartLatLng.lng;
+        if (Math.abs(dLat) > 1e-6 || Math.abs(dLng) > 1e-6) {
+          didMoveDuringDrag = true;
+        }
+        const shifted: [number, number][] = dragStartCoords.map(([la, ln]) => [la + dLat, ln + dLng]);
+        poly.setLatLngs(shifted);
+        shifted.forEach((pt, idx) => {
+          vertexMarkersRef.current[idx]?.setLatLng(pt);
+        });
+        syncLiveUiState(shifted, regionNameRef.current);
+      };
+
+      const finishWholeDrag = () => {
+        if (!isDraggingWhole) return;
+        isDraggingWhole = false;
+        map.off("mousemove", onDocOrMapMove);
+        map.off("mouseup", finishWholeDrag);
+        map.dragging.enable();
+        if (didMoveDuringDrag) {
+          const finalSnap = buildSnapshot(coordsRef.current, true, regionNameRef.current);
+          setCurrentAoi(finalSnap);
+          onAoiChangeRef.current?.(finalSnap);
+        }
+      };
+
+      poly.on("mousedown", (e: L.LeafletMouseEvent) => {
+        if (activeToolRef.current === "polygon" && !locked) return;
+        L.DomEvent.stopPropagation(e);
+        // Either clicking enters move-selected mode OR if already selected/move tool, drag translates whole polygon!
+        if (!aoiSelectedRef.current && activeToolRef.current !== "move-aoi") {
+          setAoiSelected(true);
+          setActiveTool("move-aoi");
+          aoiSelectedRef.current = true;
+        }
+        isDraggingWhole = true;
+        didMoveDuringDrag = false;
+        dragStartLatLng = e.latlng;
+        dragStartCoords = coordsRef.current.map(([a, b]) => [a, b]);
+        map.dragging.disable();
+        map.on("mousemove", onDocOrMapMove);
+        map.on("mouseup", finishWholeDrag);
+      });
+
+      polygonLayerRef.current = poly;
+
+      // Render truly draggable Leaflet markers for every vertex
+      coords.forEach(([lat, lng], idx) => {
+        const icon = L.divIcon({
+          className: "aoi-vertex-handle",
+          html: `<div title="Drag point ${idx + 1} to reshape (right-click to remove)" style="width:14px;height:14px;border-radius:9999px;background:#ffffff;border:2.5px solid ${selectedForMove ? "#0F8C7F" : "#D6532B"};box-shadow:0 1px 4px rgba(0,0,0,0.45);cursor:grab;"></div>`,
+          iconSize: [14, 14],
+          iconAnchor: [7, 7],
+        });
+
+        const marker = L.marker([lat, lng], {
+          icon,
+          draggable: true,
+          zIndexOffset: 500,
+        }).addTo(map);
+
+        marker.on("drag", () => {
+          const pos = marker.getLatLng();
+          const updated: [number, number][] = coordsRef.current.map((pt, i) =>
+            i === idx ? [pos.lat, pos.lng] : pt
+          );
+          poly.setLatLngs(updated);
+          syncLiveUiState(updated, regionNameRef.current);
+        });
+
+        marker.on("dragend", () => {
+          const pos = marker.getLatLng();
+          const updated: [number, number][] = coordsRef.current.map((pt, i) =>
+            i === idx ? [pos.lat, pos.lng] : pt
+          );
+          const snap = buildSnapshot(updated, true, regionNameRef.current);
+          coordsRef.current = updated;
+          setCurrentAoi(snap);
+          onAoiChangeRef.current?.(snap);
+        });
+
+        marker.on("contextmenu", (e: L.LeafletMouseEvent) => {
+          L.DomEvent.stopPropagation(e);
+          if (coordsRef.current.length <= 3) return;
+          const filtered = coordsRef.current.filter((_, i) => i !== idx);
+          coordsRef.current = filtered;
+          const snap = buildSnapshot(filtered, true, regionNameRef.current);
+          setCurrentAoi(snap);
+          onAoiChangeRef.current?.(snap);
+          renderPolygonOnMap(filtered, true, aoiSelectedRef.current);
+        });
+
+        vertexMarkersRef.current.push(marker);
+      });
+    },
+    [buildSnapshot, syncLiveUiState]
+  );
+
+  // Full commit helper (updates state + redraws handles cleanly)
+  const commitAoi = useCallback(
+    (coords: [number, number][], locked: boolean, regionName?: string, selected = aoiSelectedRef.current) => {
+      coordsRef.current = coords;
+      const data = buildSnapshot(coords, locked, regionName);
+      setCurrentAoi(data);
+      setIsLocked(locked);
+      renderPolygonOnMap(coords, locked, selected);
+      onAoiChangeRef.current?.(data);
+    },
+    [buildSnapshot, renderPolygonOnMap]
+  );
+
+  // Sync style when Move AOI selection toggles
+  useEffect(() => {
+    if (mapRef.current && coordsRef.current.length >= 3 && isLocked) {
+      renderPolygonOnMap(coordsRef.current, true, aoiSelected);
+    }
+  }, [aoiSelected, isLocked, renderPolygonOnMap]);
+
+  // Initialize Map once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
+    const initialCentroid = getCentroid(coordsRef.current);
     const preset = PRESET_REGIONS.find((p) => p.id === initialPreset) || PRESET_REGIONS[0];
 
-    // Create Leaflet map instance
     const map = L.map(containerRef.current, {
-      center: [preset.lat, preset.lng],
+      center: [initialCentroid.lat || preset.lat, initialCentroid.lng || preset.lng],
       zoom: preset.zoom,
       minZoom: 3,
       maxZoom: 18,
@@ -268,31 +404,21 @@ export function LeafletAoiMap({
 
     mapRef.current = map;
 
-    // Isolate map from parent scroll containers
     const container = containerRef.current;
     L.DomEvent.disableScrollPropagation(container);
     L.DomEvent.disableClickPropagation(container);
 
-    // Prevent mobile page viewport scrolling while moving / dragging map
     const handleTouchStart = (e: TouchEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest("button") || target?.closest("input") || target?.closest("select")) {
-        return;
-      }
+      if (target?.closest("button") || target?.closest("input") || target?.closest("select")) return;
       e.stopPropagation();
     };
-
     const handleTouchMove = (e: TouchEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest("button") || target?.closest("input") || target?.closest("select")) {
-        return;
-      }
-      if (e.cancelable) {
-        e.preventDefault();
-      }
+      if (target?.closest("button") || target?.closest("input") || target?.closest("select")) return;
+      if (e.cancelable) e.preventDefault();
       e.stopPropagation();
     };
-
     const handleWheel = (e: WheelEvent) => {
       e.stopPropagation();
     };
@@ -301,28 +427,17 @@ export function LeafletAoiMap({
     container.addEventListener("touchmove", handleTouchMove, { passive: false });
     container.addEventListener("wheel", handleWheel, { passive: true });
 
-    // Satellite layer (Esri World Imagery)
     const satLayer = L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-      {
-        maxZoom: 19,
-        attribution: "Esri World Imagery",
-      }
+      { maxZoom: 19, attribution: "Esri World Imagery" }
     );
-
-    // Hybrid labels layer
     const labelLayer = L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
       { maxZoom: 19 }
     );
-
-    // Street layer (CartoDB Positron)
     const streetLayer = L.tileLayer(
       "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-      {
-        maxZoom: 19,
-        attribution: "CartoDB Voyager",
-      }
+      { maxZoom: 19, attribution: "CartoDB Voyager" }
     );
 
     baseLayersRef.current = {
@@ -333,15 +448,20 @@ export function LeafletAoiMap({
 
     satLayer.addTo(map);
 
-    // Track mouse coordinates
     map.on("mousemove", (e) => {
       setMouseCoord(formatCoordinateString(e.latlng.lat, e.latlng.lng));
     });
 
-    // Render initial polygon
-    renderPolygonOnMap(preset.defaultPolygon, true);
+    // Click empty background to deselect whole-AOI move mode (unless drawing custom polygon)
+    map.on("click", () => {
+      if (activeToolRef.current !== "polygon" && aoiSelectedRef.current) {
+        setAoiSelected(false);
+        setActiveTool("edit");
+      }
+    });
 
-    // Cleanup on unmount
+    renderPolygonOnMap(coordsRef.current, true, false);
+
     return () => {
       container.removeEventListener("touchstart", handleTouchStart);
       container.removeEventListener("touchmove", handleTouchMove);
@@ -358,11 +478,8 @@ export function LeafletAoiMap({
     Object.values(baseLayersRef.current).forEach((l) => {
       if (map.hasLayer(l)) map.removeLayer(l);
     });
-
     const active = baseLayersRef.current[mapType];
-    if (active) {
-      active.addTo(map);
-    }
+    if (active) active.addTo(map);
   }, [mapType]);
 
   // Lock visible display center viewport as AOI
@@ -376,73 +493,75 @@ export function LeafletAoiMap({
     const east = bounds.getEast();
     const west = bounds.getWest();
 
-    // Take the central 60% of the screen as the focused AOI bounding box
-    const latSpan = north - south;
-    const lngSpan = east - west;
-    const padLat = latSpan * 0.2;
-    const padLng = lngSpan * 0.2;
-
-    const n = north - padLat;
-    const s = south + padLat;
-    const e = east - padLng;
-    const w = west + padLng;
+    const padLat = (north - south) * 0.2;
+    const padLng = (east - west) * 0.2;
 
     const boxPolygon: [number, number][] = [
-      [n, w],
-      [n, e],
-      [s, e],
-      [s, w],
+      [north - padLat, west + padLng],
+      [north - padLat, east - padLng],
+      [south + padLat, east - padLng],
+      [south + padLat, west + padLng],
     ];
 
-    commitAoi(boxPolygon, true, "Display Focused Area");
+    setAoiSelected(false);
+    setActiveTool("edit");
+    commitAoi(boxPolygon, true, "Display Focused Area", false);
   }, [commitAoi]);
 
-  // Select Preset Region
   const handleSelectPreset = (presetId: string) => {
     const p = PRESET_REGIONS.find((r) => r.id === presetId);
     if (!p || !mapRef.current) return;
     setActivePreset(presetId);
-    mapRef.current.flyTo([p.lat, p.lng], p.zoom, { duration: 1.2 });
-    commitAoi(p.defaultPolygon, true, p.name);
+    setAoiSelected(false);
+    setActiveTool("edit");
+    mapRef.current.flyTo([p.lat, p.lng], p.zoom, { duration: 1.0 });
+    commitAoi(p.defaultPolygon, true, p.name, false);
   };
 
-  // Geolocate user position
   const handleGeolocate = () => {
     if (!navigator.geolocation || !mapRef.current) return;
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const { latitude, longitude } = pos.coords;
-        if (mapRef.current) {
-          mapRef.current.flyTo([latitude, longitude], 14, { duration: 1.5 });
-          // create a ~2x2km AOI around user
-          const span = 0.012;
-          const poly: [number, number][] = [
-            [latitude + span, longitude - span],
-            [latitude + span, longitude + span],
-            [latitude - span, longitude + span],
-            [latitude - span, longitude - span],
-          ];
-          commitAoi(poly, true, "Local Geolocation AOI");
-        }
-      },
-      () => {
-        // Fallback or permission denied
+    navigator.geolocation.getCurrentPosition((pos) => {
+      const { latitude, longitude } = pos.coords;
+      if (mapRef.current) {
+        mapRef.current.flyTo([latitude, longitude], 14, { duration: 1.2 });
+        const span = 0.012;
+        const poly: [number, number][] = [
+          [latitude + span, longitude - span],
+          [latitude + span, longitude + span],
+          [latitude - span, longitude + span],
+          [latitude - span, longitude - span],
+        ];
+        setAoiSelected(false);
+        setActiveTool("edit");
+        commitAoi(poly, true, "Local Geolocation AOI", false);
       }
-    );
+    });
   };
 
-  // Click on map to add vertices if in polygon drawing mode
+  // Custom polygon click-to-draw points mode
   useEffect(() => {
     if (!mapRef.current) return;
     const map = mapRef.current;
 
     const handleMapClick = (e: L.LeafletMouseEvent) => {
-      if (isLocked) return;
-      if (activeTool === "polygon") {
-        const newPt: [number, number] = [e.latlng.lat, e.latlng.lng];
-        const next = [...customPoints, newPt];
-        setCustomPoints(next);
-        renderPolygonOnMap(next, false);
+      if (isLocked || activeTool !== "polygon") return;
+      const newPt: [number, number] = [e.latlng.lat, e.latlng.lng];
+      const next = [...customPoints, newPt];
+      setCustomPoints(next);
+      coordsRef.current = next;
+      if (next.length >= 3) {
+        renderPolygonOnMap(next, false, false);
+      } else {
+        vertexMarkersRef.current.forEach((m) => m.remove());
+        vertexMarkersRef.current = next.map(([la, ln]) => {
+          const icon = L.divIcon({
+            className: "aoi-vertex-handle",
+            html: `<div style="width:12px;height:12px;border-radius:9999px;background:#ffffff;border:2.5px solid #D6532B;"></div>`,
+            iconSize: [12, 12],
+            iconAnchor: [6, 6],
+          });
+          return L.marker([la, ln], { icon }).addTo(map);
+        });
       }
     };
 
@@ -462,7 +581,10 @@ export function LeafletAoiMap({
       {/* Real Leaflet Map Container */}
       <div
         ref={containerRef}
-        className="absolute inset-0 h-full w-full z-0 cursor-grab active:cursor-grabbing touch-none select-none"
+        className={cn(
+          "absolute inset-0 h-full w-full z-0 touch-none select-none",
+          activeTool === "polygon" && !isLocked ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
+        )}
       />
 
       {/* Reticle guide when unlocked in lock-center mode */}
@@ -477,9 +599,9 @@ export function LeafletAoiMap({
         </div>
       )}
 
-      {/* Top Bar: Strategic Preset Pills (Horizontally scrollable for mobile) */}
+      {/* Top Bar: Preset Pills + Map Layers */}
       <div className="absolute top-2 left-2 right-2 z-20 flex items-center justify-between gap-1.5 pointer-events-none">
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pointer-events-auto bg-surface/90 backdrop-blur-md p-1 rounded-lg border border-line-strong shadow-sm max-w-[calc(100%-80px)]">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pointer-events-auto bg-surface/90 backdrop-blur-md p-1 rounded-lg border border-line-strong shadow-sm max-w-[calc(100%-88px)]">
           <span className="text-[10px] font-bold text-muted px-1.5 uppercase tracking-wider shrink-0 flex items-center gap-1">
             <MapPin size={11} className="text-primary" /> AOI:
           </span>
@@ -503,7 +625,6 @@ export function LeafletAoiMap({
           })}
         </div>
 
-        {/* Right Tools: Map Layer & Geolocation */}
         <div className="flex items-center gap-1 pointer-events-auto bg-surface/90 backdrop-blur-md p-1 rounded-lg border border-line-strong shadow-sm shrink-0">
           <button
             type="button"
@@ -527,8 +648,8 @@ export function LeafletAoiMap({
         </div>
       </div>
 
-      {/* Floating Bottom Left: Zoom and Draw Controls */}
-      <div className="absolute bottom-10 left-2 z-20 flex flex-col gap-1 pointer-events-auto bg-surface/90 backdrop-blur-md p-1 rounded-lg border border-line-strong shadow-sm">
+      {/* Floating Left Tools: Zoom + Move Whole AOI + Draw Polygon + Re-center Lock */}
+      <div className="absolute bottom-11 left-2 z-20 flex flex-col gap-1 pointer-events-auto bg-surface/90 backdrop-blur-md p-1 rounded-lg border border-line-strong shadow-sm">
         <button
           type="button"
           onClick={() => mapRef.current?.zoomIn()}
@@ -549,7 +670,48 @@ export function LeafletAoiMap({
         <button
           type="button"
           onClick={() => {
+            const next = !aoiSelected;
+            setAoiSelected(next);
+            setIsLocked(true);
+            setActiveTool(next ? "move-aoi" : "edit");
+          }}
+          className={cn(
+            "h-6 w-6 rounded grid place-items-center transition",
+            aoiSelected || activeTool === "move-aoi"
+              ? "bg-teal text-white shadow-xs"
+              : "text-ink-soft hover:bg-canvas hover:text-ink"
+          )}
+          title={aoiSelected ? "Whole AOI selected — drag orange polygon anywhere to move" : "Select whole AOI polygon to move"}
+        >
+          <Move size={12} />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setAoiSelected(false);
+            setIsLocked(false);
+            setActiveTool("polygon");
+            setCustomPoints([]);
+            vertexMarkersRef.current.forEach((m) => m.remove());
+            vertexMarkersRef.current = [];
+            polygonLayerRef.current?.remove();
+            polygonLayerRef.current = null;
+          }}
+          className={cn(
+            "h-6 w-6 rounded grid place-items-center transition",
+            activeTool === "polygon" && !isLocked
+              ? "bg-primary text-white shadow-xs"
+              : "text-ink-soft hover:bg-canvas hover:text-ink"
+          )}
+          title="Draw custom polygon vertices on map"
+        >
+          <Pentagon size={12} />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
             if (isLocked) {
+              setAoiSelected(false);
               setIsLocked(false);
               setActiveTool("lock-center");
             } else {
@@ -558,58 +720,101 @@ export function LeafletAoiMap({
           }}
           className={cn(
             "h-6 w-6 rounded grid place-items-center transition",
-            isLocked ? "text-primary hover:bg-canvas" : "bg-primary text-white"
+            isLocked && activeTool !== "polygon" ? "text-primary hover:bg-canvas" : "bg-primary text-white"
           )}
-          title={isLocked ? "Unlock to re-center AOI" : "Lock Center Viewport as AOI"}
+          title={isLocked ? "Unlock to aim display frame" : "Lock Center Viewport as AOI"}
         >
           {isLocked ? <Unlock size={12} /> : <Lock size={12} />}
         </button>
+        <button
+          type="button"
+          onClick={() => handleSelectPreset(activePreset)}
+          className="h-6 w-6 rounded grid place-items-center text-ink-soft hover:bg-canvas hover:text-ink transition"
+          title="Reset AOI polygon to preset default"
+        >
+          <RotateCcw size={12} />
+        </button>
       </div>
 
-      {/* Bottom Center / Right: Lock status badge & Primary Lock button */}
-      <div className="absolute bottom-2 left-2 right-2 z-20 flex items-center justify-between gap-1 pointer-events-none">
-        {/* Lock Status Badge */}
-        <div className="flex items-center gap-1.5 bg-black/75 backdrop-blur-md px-2.5 py-1 rounded-lg text-white text-[11px] font-medium border border-white/10 pointer-events-auto shadow-md">
-          {isLocked ? (
+      {/* Bottom Interactive Guide & Action Bar */}
+      <div className="absolute bottom-2 left-2 right-2 z-20 flex flex-wrap items-center justify-between gap-1.5 pointer-events-none">
+        <div className="flex items-center gap-1.5 bg-black/80 backdrop-blur-md px-2.5 py-1 rounded-lg text-white text-[11px] font-medium border border-white/10 pointer-events-auto shadow-md">
+          {!isLocked ? (
+            <>
+              <span className="h-2 w-2 rounded-full bg-amber-400 animate-ping shrink-0" />
+              <span className="text-amber-300 font-semibold">
+                {activeTool === "polygon" ? `DRAWING (${customPoints.length} pts)` : "ADJUSTING"}
+              </span>
+              <span className="text-white/75 text-[10.5px]">
+                {activeTool === "polygon" ? "Click 3+ points on map" : "Pan/Zoom to aim"}
+              </span>
+            </>
+          ) : aoiSelected ? (
+            <>
+              <span className="h-2 w-2 rounded-full bg-teal-400 animate-pulse shrink-0" />
+              <span className="font-semibold text-teal-300">AOI SELECTED</span>
+              <span className="text-white/40">|</span>
+              <span>Drag shaded region to move · {currentAoi.areaKm2} km²</span>
+            </>
+          ) : (
             <>
               <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
               <span className="font-semibold text-emerald-300">LOCKED</span>
               <span className="text-white/40">|</span>
               <span className="font-semibold">{currentAoi.areaKm2} km²</span>
               <span className="hidden sm:inline text-white/70 font-mono text-[10px]">
-                ({currentAoi.formattedLocation})
+                ({mouseCoord})
               </span>
-            </>
-          ) : (
-            <>
-              <span className="h-2 w-2 rounded-full bg-amber-400 animate-ping shrink-0" />
-              <span className="text-amber-300 font-semibold">ADJUSTING</span>
-              <span className="text-white/70 text-[10.5px]">Pan/Zoom to aim</span>
             </>
           )}
         </div>
 
-        {/* Action Button: Lock Visible or Unlock */}
-        <div className="pointer-events-auto flex items-center gap-1">
+        <div className="pointer-events-auto flex items-center gap-1.5">
           {!isLocked ? (
             <button
               type="button"
-              onClick={lockCurrentDisplay}
+              onClick={() => {
+                if (activeTool === "polygon" && customPoints.length >= 3) {
+                  setActiveTool("edit");
+                  commitAoi(customPoints, true, "Custom Drawn AOI", false);
+                } else {
+                  lockCurrentDisplay();
+                }
+              }}
               className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-[11.5px] font-semibold shadow-md transition"
             >
-              <Lock size={12} /> Lock Display AOI
+              <Lock size={12} /> {activeTool === "polygon" ? "Finish Polygon" : "Lock Display AOI"}
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setIsLocked(false);
-                setActiveTool("lock-center");
-              }}
-              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-surface/90 hover:bg-canvas text-ink text-[11.5px] font-medium border border-line-strong shadow-md transition"
-            >
-              <Unlock size={12} /> Re-center
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !aoiSelected;
+                  setAoiSelected(next);
+                  setActiveTool(next ? "move-aoi" : "edit");
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11.5px] font-medium border shadow-md transition",
+                  aoiSelected
+                    ? "bg-teal text-white border-teal"
+                    : "bg-surface/95 hover:bg-canvas text-ink border-line-strong"
+                )}
+              >
+                <Move size={12} /> {aoiSelected ? "Done Moving" : "Move AOI"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAoiSelected(false);
+                  setIsLocked(false);
+                  setActiveTool("lock-center");
+                }}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-surface/95 hover:bg-canvas text-ink text-[11.5px] font-medium border border-line-strong shadow-md transition"
+              >
+                <Unlock size={12} /> Re-center
+              </button>
+            </>
           )}
         </div>
       </div>

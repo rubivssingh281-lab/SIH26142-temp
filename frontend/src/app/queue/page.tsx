@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   Clock,
@@ -21,6 +21,9 @@ import {
   Mail,
   Play,
   RotateCw,
+  Trash2,
+  Columns2,
+  PackageCheck,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useFetch } from "@/lib/useFetch";
@@ -36,10 +39,34 @@ import { cn } from "@/lib/utils";
 export default function QueuePage() {
   const [status, setStatus] = useState("all");
   const [projectFilter, setProjectFilter] = useState("all");
+  const [dateRange, setDateRange] = useState("all");
+  const [page, setPage] = useState(1);
   const [q, setQ] = useState("");
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
+  const [projectOptions, setProjectOptions] = useState<string[]>([]);
 
-  const { data, error, loading, refetch } = useFetch(() => api.getQueue({ status, q }), [status, q]);
+  useEffect(() => {
+    api.getProjects()
+      .then((res) => {
+        if (res?.projects?.length) {
+          setProjectOptions(Array.from(new Set(res.projects.map((p) => p.name))));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const { data, error, loading, refetch } = useFetch(
+    () => api.getQueue({ status, project: projectFilter, date_range: dateRange, page, q }),
+    [status, projectFilter, dateRange, page, q]
+  );
+
+  useEffect(() => {
+    const hasActive = (data?.stats?.processing ?? 0) > 0 || (data?.stats?.queued ?? 0) > 0;
+    const timer = setInterval(() => {
+      refetch();
+    }, hasActive ? 3500 : 15000);
+    return () => clearInterval(timer);
+  }, [data?.stats?.processing, data?.stats?.queued, refetch]);
 
   // Auto-expand first processing job when data loads
   const activeJobs = useMemo(() => {
@@ -226,28 +253,31 @@ export default function QueuePage() {
               <FilterSelect
                 label="Project"
                 value={projectFilter}
-                onChange={setProjectFilter}
+                onChange={(val) => {
+                  setProjectFilter(val);
+                  setPage(1);
+                }}
                 options={[
                   ["all", "All Projects"],
-                  ["Ladakh", "Ladakh Border Infra"],
-                  ["Arunachal", "Arunachal Outposts"],
-                  ["Siachen", "Siachen Glacier Study"],
-                  ["Western", "Western Border Roads"],
+                  ...projectOptions.map((name): [string, string] => [name, name]),
                 ]}
               />
             </div>
             <div>
-              <label className="block text-[12px] font-semibold text-slate-700 uppercase tracking-wider mb-1.5">Date Range</label>
-              <button
-                type="button"
-                className="flex items-center justify-between gap-2 w-full sm:w-[175px] h-11 px-3 rounded-lg border border-slate-200 bg-white text-[13px] text-slate-800 hover:bg-slate-50 transition cursor-pointer"
-              >
-                <div className="flex items-center gap-2 truncate">
-                  <Calendar size={14} className="text-[#D2691E] shrink-0" />
-                  <span className="truncate font-medium">May 18 - 21</span>
-                </div>
-                <ChevronDown size={14} className="text-slate-400 shrink-0" />
-              </button>
+              <FilterSelect
+                label="Date Range"
+                value={dateRange}
+                onChange={(val) => {
+                  setDateRange(val);
+                  setPage(1);
+                }}
+                options={[
+                  ["all", "All Dates"],
+                  ["today", "Last 24 Hours"],
+                  ["7d", "Last 7 Days"],
+                  ["30d", "Last 30 Days"],
+                ]}
+              />
             </div>
           </div>
         </div>
@@ -295,24 +325,32 @@ export default function QueuePage() {
           </div>
 
           {/* Table Pagination Footer */}
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-5 py-3.5 border-t border-slate-200 bg-slate-50/60 text-[13px]">
-            <span className="text-slate-500 font-medium">
-              Showing 1 to {activeJobs.length} of {data.total} jobs
-            </span>
-            <div className="flex items-center gap-1">
-              <PageBtn><ChevronLeft size={15} /></PageBtn>
-              <PageBtn active>1</PageBtn>
-              <PageBtn>2</PageBtn>
-              <PageBtn>3</PageBtn>
-              <PageBtn><ChevronRight size={15} /></PageBtn>
-            </div>
-            <div className="flex items-center gap-2 text-slate-600 font-medium">
-              <span>Rows per page</span>
-              <span className="inline-flex items-center gap-1.5 border border-slate-200 bg-white rounded-md px-2.5 py-1 text-[12px] font-semibold text-slate-800 shadow-2xs">
-                10 <ChevronDown size={13} className="text-slate-400" />
-              </span>
-            </div>
-          </div>
+          {(() => {
+            const perPage = data.rows_per_page || 10;
+            const totalPages = Math.max(1, Math.ceil((data.total || 0) / perPage));
+            const fromIdx = data.total === 0 ? 0 : (page - 1) * perPage + 1;
+            const toIdx = Math.min(data.total || 0, (page - 1) * perPage + activeJobs.length);
+            return (
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-5 py-3.5 border-t border-slate-200 bg-slate-50/60 text-[13px]">
+                <span className="text-slate-500 font-medium">
+                  Showing {fromIdx} to {toIdx} of {data.total} jobs
+                </span>
+                <div className="flex items-center gap-1">
+                  <PageBtn disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}><ChevronLeft size={15} /></PageBtn>
+                  {Array.from({ length: totalPages }, (_, idx) => idx + 1).slice(0, 7).map((n) => (
+                    <PageBtn key={n} active={n === page} onClick={() => setPage(n)}>{n}</PageBtn>
+                  ))}
+                  <PageBtn disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}><ChevronRight size={15} /></PageBtn>
+                </div>
+                <div className="flex items-center gap-2 text-slate-600 font-medium">
+                  <span>Rows per page</span>
+                  <span className="inline-flex items-center gap-1.5 border border-slate-200 bg-white rounded-md px-2.5 py-1 text-[12px] font-semibold text-slate-800 shadow-2xs">
+                    {perPage}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
         </Card>
 
         {/* 5. GPU Cluster Load Panel */}
@@ -408,10 +446,45 @@ async function simulateCompleteJob(id: string, onRefresh?: () => void) {
   const t = toast("Finalizing inference & dispatching SMTP notification…", "loading");
   try {
     await api.jobs.simulateComplete(id);
-    updateToast(t, `Job ${id} completed! Real-time notification dispatched via SMTP.`, "success");
+    window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+    updateToast(t, `Job ${id} completed! Real-time notification dispatched.`, "success");
     onRefresh?.();
   } catch (e) {
     updateToast(t, e instanceof Error ? e.message : "Completion failed", "error");
+  }
+}
+
+async function retryFailedJob(id: string, onRefresh?: () => void) {
+  const t = toast(`Re-queueing job ${id} for GeoSRNet inference…`, "loading");
+  try {
+    const res = await api.jobs.retry(id);
+    window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+    updateToast(t, res.message || `Job ${id} re-queued!`, "success");
+    onRefresh?.();
+  } catch (e) {
+    updateToast(t, e instanceof Error ? e.message : "Retry failed", "error");
+  }
+}
+
+async function deleteQueueJob(id: string, onRefresh?: () => void) {
+  const t = toast(`Deleting job ${id}…`, "loading");
+  try {
+    await api.jobs.cancel(id);
+    window.dispatchEvent(new Event("bhudristi-notifications-updated"));
+    updateToast(t, `Job ${id} deleted from queue`, "success");
+    onRefresh?.();
+  } catch (e) {
+    updateToast(t, e instanceof Error ? e.message : "Delete failed", "error");
+  }
+}
+
+async function exportJobZip(id: string) {
+  const t = toast(`Preparing GeoTIFF ZIP archive for ${id}…`, "loading");
+  try {
+    await downloadFile(api.jobs.exportZipUrl(id), `${id}-geotiff-bundle.zip`);
+    updateToast(t, `Downloaded ${id} GeoTIFF bundle (ZIP)`, "success");
+  } catch (e) {
+    updateToast(t, e instanceof Error ? e.message : "ZIP export failed", "error");
   }
 }
 
@@ -456,13 +529,7 @@ function JobRow({
             <StatusBadge status={job.status} />
             {job.status === "failed" && (
               <button
-                onClick={() => {
-                  toast(`Re-queuing failed job ${job.job_id}…`, "loading");
-                  setTimeout(() => {
-                    toast(`Job ${job.job_id} re-staged at priority rank 1!`, "success");
-                    onRefresh?.();
-                  }, 1200);
-                }}
+                onClick={() => retryFailedJob(job.job_id, onRefresh)}
                 className="text-[11.5px] px-2 py-0.5 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold transition cursor-pointer flex items-center gap-1"
               >
                 <RotateCw size={11} /> Retry
@@ -486,6 +553,20 @@ function JobRow({
           <div className="flex items-center gap-1.5 justify-end">
             {job.status === "completed" && (
               <>
+                <Link
+                  href={`/comparison?job=${encodeURIComponent(job.job_id)}`}
+                  title="Open in Comparison Viewer"
+                  className="h-8 w-8 grid place-items-center rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-primary hover:border-primary/50 transition shadow-2xs"
+                >
+                  <Columns2 size={14} />
+                </Link>
+                <button
+                  title="Download GeoTIFF Bundle (ZIP)"
+                  onClick={() => exportJobZip(job.job_id)}
+                  className="h-8 w-8 grid place-items-center rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-teal hover:border-teal/50 transition shadow-2xs cursor-pointer"
+                >
+                  <PackageCheck size={14} />
+                </button>
                 <button
                   title="Deliver job manifest via SMTP"
                   onClick={() => emailJob(job.job_id)}
@@ -504,7 +585,7 @@ function JobRow({
             )}
             {job.status === "processing" && (
               <button
-                title="Simulate job completion and trigger SMTP notification"
+                title="Finalize inference & notify"
                 onClick={() => simulateCompleteJob(job.job_id, onRefresh)}
                 className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 text-[11.5px] font-semibold hover:bg-emerald-100 transition shadow-2xs whitespace-nowrap cursor-pointer"
               >
@@ -520,6 +601,13 @@ function JobRow({
                 <Download size={14} />
               </button>
             )}
+            <button
+              title="Delete job & artifacts"
+              onClick={() => deleteQueueJob(job.job_id, onRefresh)}
+              className="h-8 w-8 grid place-items-center rounded-lg border border-slate-200 bg-white hover:bg-red-50 text-slate-400 hover:text-red-600 hover:border-red-200 transition shadow-2xs cursor-pointer"
+            >
+              <Trash2 size={14} />
+            </button>
           </div>
         </td>
       </tr>
@@ -647,11 +735,24 @@ function FilterSelect({
   );
 }
 
-function PageBtn({ children, active }: { children: React.ReactNode; active?: boolean }) {
+function PageBtn({
+  children,
+  active,
+  disabled,
+  onClick,
+}: {
+  children: React.ReactNode;
+  active?: boolean;
+  disabled?: boolean;
+  onClick?: () => void;
+}) {
   return (
     <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
       className={cn(
-        "h-8 min-w-8 px-2 grid place-items-center rounded-lg text-[13px] font-semibold transition cursor-pointer shadow-2xs",
+        "h-8 min-w-8 px-2 grid place-items-center rounded-lg text-[13px] font-semibold transition cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed",
         active
           ? "bg-[#D2691E] text-white"
           : "border border-slate-200 bg-white hover:bg-slate-50 text-slate-700"

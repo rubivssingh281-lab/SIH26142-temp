@@ -117,7 +117,7 @@ export function Donut({
   size = 56,
   stroke = 6,
   color = "#0F8C7F",
-  track = "#EBE9E3",
+  track = "rgb(var(--color-line))",
   showLabel = true,
 }: {
   value: number;
@@ -167,7 +167,7 @@ export function Toggle({ checked, onChange }: { checked: boolean; onChange?: (v:
     >
       <span
         className={cn(
-          "absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-[left] duration-200",
+          "toggle-knob absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-[left] duration-200",
           checked ? "left-[23px]" : "left-[3px]"
         )}
       />

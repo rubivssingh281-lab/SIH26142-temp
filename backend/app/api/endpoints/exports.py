@@ -4,17 +4,24 @@ import io
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.auth import Principal, get_current_principal
 from app.core.errors import APIError
-from app.repository.storage import StorageRepository, object_storage
+from app.repository.storage import StorageRepository, object_storage, user_owns_job
 from app.core.dependencies import get_db
 
 router = APIRouter()
 
 @router.get("/jobs/{job_id}/export")
-async def export_job(job_id: str, db: AsyncSession = Depends(get_db)):
+async def export_job(
+    job_id: str,
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+):
     job = await StorageRepository.get_job(db, job_id)
     if not job:
         raise APIError(404, "not_found", "Job not found")
+    if not user_owns_job(job, principal):
+        raise APIError(403, "forbidden", "You do not have access to export this job")
         
     if job.status != "done":
         raise APIError(409, "not_ready", "Job is not finished yet")
