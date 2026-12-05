@@ -34,14 +34,55 @@ import { api } from "@/lib/api";
 import { logoutUser, useCurrentUser } from "@/lib/auth";
 import type { Project } from "@/lib/types";
 
-const CRUMBS: Record<string, string[]> = {
-  "/dashboard": ["Projects", "Ladakh Border Infrastructure", "SR_v2", "Dashboard"],
-  "/new-job": ["Projects", "Ladakh Border Infrastructure", "New Job"],
-  "/queue": ["Projects", "Ladakh Border Infrastructure", "Processing Queue"],
-  "/comparison": ["Projects", "Ladakh Border Infrastructure", "SR_v2", "Comparison Viewer"],
-  "/validation": ["Projects", "Ladakh Border Infrastructure", "SR_v2", "Validation Reports"],
-  "/projects": ["Projects", "Project History"],
-  "/settings": ["Settings", "Account"],
+interface CrumbItem {
+  label: string;
+  href: string;
+}
+
+const ROUTE_CRUMBS: Record<string, CrumbItem[]> = {
+  "/dashboard": [
+    { label: "Home", href: "/dashboard" },
+    { label: "__PROJECT__", href: "/projects" },
+    { label: "Dashboard", href: "/dashboard" },
+  ],
+  "/new-job": [
+    { label: "Home", href: "/dashboard" },
+    { label: "__PROJECT__", href: "/projects" },
+    { label: "New Job", href: "/new-job" },
+  ],
+  "/upload": [
+    { label: "Home", href: "/dashboard" },
+    { label: "New Job", href: "/new-job" },
+    { label: "Upload GeoTIFF", href: "/upload" },
+  ],
+  "/queue": [
+    { label: "Home", href: "/dashboard" },
+    { label: "__PROJECT__", href: "/projects" },
+    { label: "Processing Queue", href: "/queue" },
+  ],
+  "/cluster": [
+    { label: "Home", href: "/dashboard" },
+    { label: "Processing Queue", href: "/queue" },
+    { label: "GPU Cluster", href: "/cluster" },
+  ],
+  "/comparison": [
+    { label: "Home", href: "/dashboard" },
+    { label: "Processing Queue", href: "/queue" },
+    { label: "Comparison Viewer", href: "/comparison" },
+  ],
+  "/validation": [
+    { label: "Home", href: "/dashboard" },
+    { label: "Comparison Viewer", href: "/comparison" },
+    { label: "Validation Reports", href: "/validation" },
+  ],
+  "/projects": [
+    { label: "Home", href: "/dashboard" },
+    { label: "Projects", href: "/projects" },
+  ],
+  "/settings": [
+    { label: "Home", href: "/dashboard" },
+    { label: "Settings", href: "/settings" },
+  ],
 };
 
 export interface NotificationItem {
@@ -149,11 +190,12 @@ export function Topbar({ onOpenMobileMenu, sidebarCollapsed = false, onToggleSid
     setOpenMenu(null);
   }, [pathname]);
 
-  const key = Object.keys(CRUMBS).find((k) => pathname.startsWith(k)) ?? "/dashboard";
-  const rawCrumbs = CRUMBS[key] ?? ["Projects", "Dashboard"];
-  const crumbs = rawCrumbs.map((c) =>
-    c === "Ladakh Border Infrastructure" ? selectedProject : c
-  );
+  const routeKey = Object.keys(ROUTE_CRUMBS).find((k) => pathname.startsWith(k)) ?? "/dashboard";
+  const rawCrumbs = ROUTE_CRUMBS[routeKey] ?? ROUTE_CRUMBS["/dashboard"];
+  const crumbs = rawCrumbs.map((c) => ({
+    label: c.label === "__PROJECT__" ? selectedProject : c.label,
+    href: c.href,
+  }));
 
   const unreadCount = useMemo(() => notifications.filter((n) => !n.read).length, [notifications]);
 
@@ -265,23 +307,37 @@ export function Topbar({ onOpenMobileMenu, sidebarCollapsed = false, onToggleSid
         </button>
       )}
 
-      {/* Mobile Current Page Title */}
+      {/* Mobile Current Page Title (Quick Home + Page Link) */}
       <div className="sm:hidden font-semibold text-[15px] text-ink truncate min-w-0 flex items-center gap-1.5">
-        <Home size={15} className="text-muted shrink-0" />
-        <span className="truncate">{crumbs[crumbs.length - 1]}</span>
+        <Link
+          href="/dashboard"
+          aria-label="Go to Home Dashboard"
+          className="text-muted hover:text-primary transition shrink-0"
+        >
+          <Home size={15} />
+        </Link>
+        <Link href={crumbs[crumbs.length - 1].href} className="truncate hover:text-primary transition">
+          {crumbs[crumbs.length - 1].label}
+        </Link>
       </div>
 
-      {/* Desktop Breadcrumbs */}
-      <nav className="hidden sm:flex items-center gap-2 text-[14px] min-w-0">
-        <Home size={17} className="text-muted shrink-0" />
+      {/* Desktop Breadcrumbs — Every word is clickable for quick tab navigation */}
+      <nav aria-label="Breadcrumb" className="hidden sm:flex items-center gap-1.5 text-[14px] min-w-0">
         {crumbs.map((c, i) => {
           const last = i === crumbs.length - 1;
           return (
-            <span key={i} className="flex items-center gap-2 min-w-0">
-              {i > 0 && <span className="text-line-strong">/</span>}
-              <span className={last ? "text-primary font-semibold truncate" : "text-ink-soft truncate"}>
-                {c}
-              </span>
+            <span key={`${c.href}-${i}`} className="flex items-center gap-1.5 min-w-0">
+              {i > 0 && <span className="text-line-strong select-none">/</span>}
+              <Link
+                href={c.href}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 transition truncate hover:bg-canvas hover:underline",
+                  last ? "text-primary font-semibold" : "text-ink-soft hover:text-ink"
+                )}
+              >
+                {i === 0 && <Home size={15} className="shrink-0 text-muted" />}
+                <span className="truncate">{c.label}</span>
+              </Link>
             </span>
           );
         })}

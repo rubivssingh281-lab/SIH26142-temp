@@ -11,8 +11,6 @@ import {
   History,
   Settings,
   X,
-  PanelLeftClose,
-  PanelLeftOpen,
 } from "lucide-react";
 import { Logo } from "./Logo";
 import { cn } from "@/lib/utils";
@@ -129,23 +127,12 @@ export function Sidebar({
         <div
           className={cn(
             "h-16 sm:h-[76px] flex items-center border-b border-line shrink-0 transition-all duration-300",
-            collapsed ? "justify-center px-2" : "justify-between px-4 sm:px-5"
+            collapsed ? "justify-center px-2" : "px-3.5"
           )}
         >
-          <div className="flex items-center gap-2 overflow-hidden">
-            <Logo showText={!collapsed} />
-          </div>
-          {onToggleCollapse && !collapsed && (
-            <button
-              type="button"
-              onClick={onToggleCollapse}
-              title="Collapse sidebar"
-              aria-label="Collapse sidebar"
-              className="hidden lg:grid h-8 w-8 place-items-center rounded-lg border border-line bg-surface hover:bg-canvas text-ink-soft hover:text-ink transition shrink-0 shadow-2xs cursor-pointer"
-            >
-              <PanelLeftClose size={16} />
-            </button>
-          )}
+          <Link href="/dashboard" className={cn("flex items-center overflow-hidden", collapsed ? "justify-center" : "w-full")}>
+            <Logo showText={!collapsed} size={collapsed ? "md" : "lg"} />
+          </Link>
         </div>
         {renderNavLinks(false)}
         {renderUserFooter(false)}

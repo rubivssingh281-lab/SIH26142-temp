@@ -2,15 +2,24 @@
 
 import { cn } from "@/lib/utils";
 
-export function Logo({ showText = true, onDark = false }: { showText?: boolean; onDark?: boolean }) {
+export function Logo({
+  showText = true,
+  onDark = false,
+  size = "md",
+}: {
+  showText?: boolean;
+  onDark?: boolean;
+  size?: "md" | "lg";
+}) {
+  const isLg = size === "lg";
   return (
-    <div className="flex items-center gap-2.5">
+    <div className={cn("flex items-center", isLg ? "gap-3" : "gap-2.5")}>
       <img
         src="/brand-logo.png"
         alt="भू DRISTI"
-        width={36}
-        height={36}
-        className="shrink-0 select-none object-contain"
+        width={isLg ? 46 : 36}
+        height={isLg ? 46 : 36}
+        className={cn("shrink-0 select-none object-contain", isLg ? "h-11 w-11 sm:h-[46px] sm:w-[46px]" : "h-9 w-9")}
         draggable={false}
         // Falls back to the vector version only if brand-logo.png isn't present yet.
         onError={(e) => {
@@ -19,12 +28,14 @@ export function Logo({ showText = true, onDark = false }: { showText?: boolean; 
         }}
       />
       {showText && (
-        <div className="leading-tight">
-          <div className="text-[17px] font-semibold tracking-tight">
+        <div className="leading-tight min-w-0">
+          <div className={cn("font-bold tracking-tight leading-none", isLg ? "text-[21px] sm:text-[22px]" : "text-[17px] font-semibold")}>
             <span className={onDark ? "text-white" : "text-ink"}>भू </span>
-            <span className={onDark ? "text-white/80" : "text-primary"}>DRISTI</span>
+            <span className={onDark ? "text-white/85" : "text-primary"}>DRISTI</span>
           </div>
-          <div className={cn("text-[11px] -mt-0.5", onDark ? "text-white/60" : "text-muted")}>AI Super-Resolution Platform</div>
+          <div className={cn(isLg ? "text-[11.5px] font-medium mt-1 whitespace-nowrap" : "text-[11px] -mt-0.5", onDark ? "text-white/60" : "text-muted")}>
+            AI Super-Resolution Platform
+          </div>
         </div>
       )}
     </div>
