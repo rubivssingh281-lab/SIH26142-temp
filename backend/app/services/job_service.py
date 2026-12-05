@@ -177,6 +177,9 @@ class JobService:
         clean_project = project_name or "Custom GeoTIFF Uploads"
         proj = await ensure_project_exists(db, owner_id, org_id, clean_project, area_km2=area_km2)
 
+        from app.services.orchestrator import _host_compute_labels
+
+        compute_node, gpu_label = _host_compute_labels()
         job_data = {
             "id": job_id,
             "name": f"Job {Path(filename).name}",
@@ -191,6 +194,8 @@ class JobService:
             "bands": bands or ["B2", "B3", "B4", "B8"],
             "area_km2": area_km2,
             "location": location,
+            "compute_node": compute_node,
+            "gpu": gpu_label,
             "lr_resolution": "10 m / pixel",
             "sr_resolution": f"{target_resolution_m} m / pixel",
             "lr_image_key": object_key,

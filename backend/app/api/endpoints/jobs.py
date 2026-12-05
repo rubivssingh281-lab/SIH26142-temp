@@ -26,7 +26,7 @@ from app.services.job_service import (
     ensure_project_exists,
     synthesize_aoi_geotiff,
 )
-from app.services.orchestrator import Orchestrator
+from app.services.orchestrator import Orchestrator, _host_compute_labels
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -167,6 +167,7 @@ async def submit_job(
     object_key = "input/original.tif"
     object_storage.write_object(job_id, object_key, geotiff_bytes)
 
+    compute_node, gpu_label = await asyncio.to_thread(_host_compute_labels)
     job_data = {
         "id": job_id,
         "name": job_name,
@@ -184,6 +185,8 @@ async def submit_job(
         "progress": 5,
         "area_km2": area_km2,
         "location": location,
+        "compute_node": compute_node,
+        "gpu": gpu_label,
         "lr_resolution": "10 m / pixel",
         "sr_resolution": f"{target_res} m / pixel",
         "lr_image_key": object_key,

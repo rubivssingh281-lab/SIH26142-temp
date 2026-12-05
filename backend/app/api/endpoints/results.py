@@ -66,30 +66,29 @@ async def get_tile(
     if not user_owns_job(job, principal):
         raise APIError(403, "forbidden", "You do not have access to this job")
         
-    if job.status != "done":
-        raise APIError(409, "not_ready", "Job is not finished yet")
-        
     # Map layers to object keys
     key_map = {
         "original": "preview/original.png",
-        "enhanced": job.sr_image_key,
-        "uncertainty": job.uncertainty_image_key
+        "enhanced": job.sr_image_key or "preview/enhanced.png",
+        "uncertainty": job.uncertainty_image_key or "preview/uncertainty.png",
     }
     key = key_map.get(layer)
     if not key:
         raise APIError(404, "not_found", "Layer not found")
-        
-    url = object_storage.get_presigned_url(job_id, key.replace(f"{job_id}/", "")) # strip job_id prefix if it was stored
-    
-    # If the key doesn't have the job_id prefix yet (like "preview/enhanced.png")
+
+    normalized_key = key.replace(f"{job_id}/", "")
+    tile_bytes = object_storage.read_object(job_id, normalized_key) or object_storage.read_object(job_id, key)
+
+    if job.status != "done" and not tile_bytes:
+        raise APIError(409, "not_ready", "Job is not finished yet")
+
+    url = object_storage.get_presigned_url(job_id, normalized_key)
     if not url:
         url = object_storage.get_presigned_url(job_id, key)
 
     if url:
         return RedirectResponse(url=url)
 
-    normalized_key = key.replace(f"{job_id}/", "")
-    tile_bytes = object_storage.read_object(job_id, normalized_key) or object_storage.read_object(job_id, key)
     if tile_bytes:
         media_type = "image/png" if normalized_key.endswith(".png") else "application/octet-stream"
         return Response(content=tile_bytes, media_type=media_type)
