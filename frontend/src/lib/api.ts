@@ -179,11 +179,14 @@ export const api = {
   },
 
   cluster: {
-    status: () => get<{ nodes: any[]; summary: Record<string, any> }>("/cluster/status"),
-    flush: () => get<{ status: string; message: string; nodes: any[]; summary: Record<string, any> }>("/cluster/flush", { method: "POST" }),
-    rebalance: () => get<{ status: string; message: string; nodes: any[]; summary: Record<string, any> }>("/cluster/rebalance", { method: "POST" }),
+    status: (forceRefresh: boolean = false) =>
+      get<{ gpus?: import("./types").PhysicalGpu[]; nodes: any[]; summary: Record<string, any> }>(
+        `/cluster/status${forceRefresh ? "?refresh=true" : ""}`
+      ),
+    flush: () => get<{ status: string; message: string; gpus?: import("./types").PhysicalGpu[]; nodes: any[]; summary: Record<string, any> }>("/cluster/flush", { method: "POST" }),
+    rebalance: () => get<{ status: string; message: string; gpus?: import("./types").PhysicalGpu[]; nodes: any[]; summary: Record<string, any> }>("/cluster/rebalance", { method: "POST" }),
     restartNode: (nodeId: string) =>
-      get<{ status: string; message: string; nodes: any[]; summary: Record<string, any> }>(`/cluster/nodes/${encodeURIComponent(nodeId)}/restart`, { method: "POST" }),
+      get<{ status: string; message: string; gpus?: import("./types").PhysicalGpu[]; nodes: any[]; summary: Record<string, any> }>(`/cluster/nodes/${encodeURIComponent(nodeId)}/restart`, { method: "POST" }),
   },
 
   workspace: {

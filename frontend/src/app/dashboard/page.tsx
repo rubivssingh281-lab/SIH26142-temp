@@ -223,9 +223,13 @@ export default function DashboardPage() {
           <Card className="p-2.5 sm:p-5">
             <div className="flex items-center justify-between gap-2 mb-2">
               <SectionTitle>System Status</SectionTitle>
-              <span className="text-[10.5px] font-mono text-muted truncate" title={sys.host?.hostname || "Local Host"}>
-                {sys.host?.os_label || "Live Host"}
-              </span>
+              <Link
+                href="/cluster"
+                className="text-[10.5px] font-mono text-primary hover:underline truncate"
+                title={sys.host?.hostname || "View all GPUs & Host Telemetry"}
+              >
+                {sys.host?.os_label || "Live Host"} · Cluster →
+              </Link>
             </div>
             <div className="grid grid-cols-2 gap-1.5 sm:gap-3">
               <StatusTile

@@ -109,6 +109,7 @@ export interface JobSummary {
   job_id: string;
   project: string;
   status: JobStatus;
+  stage?: string;
   date: string;
   resolution_gain: string;
   progress?: number;
@@ -138,12 +139,68 @@ export interface QueueStats {
   processing: number;
   avg_progress_pct: number;
   completed_today: number;
+  completed_total?: number;
   failed: number;
+  total?: number;
 }
 
 export interface GpuNode {
+  id?: string;
   name: string;
   utilization_pct: number;
+  gpu_type?: string;
+  vendor?: string;
+  status?: string;
+  temperature_c?: number | null;
+  power_draw_w?: number | null;
+  power_limit_w?: number | null;
+  vram_used_gb?: number | null;
+  vram_total_gb?: number | null;
+  fan_label?: string | null;
+  clock_graphics_mhz?: number | null;
+  compute_role?: string | null;
+}
+
+export interface PhysicalGpu {
+  id: string;
+  index: number;
+  name: string;
+  vendor: string;
+  gpu_type: "dedicated" | "integrated" | string;
+  status: "active" | "standby" | "throttled" | string;
+  luid?: string | null;
+  pci_bus_id?: string | null;
+  device_id?: string | null;
+  driver_version?: string | null;
+  pstate?: string | null;
+  utilization_pct: number;
+  memory_util_pct?: number;
+  vram_used_mb: number;
+  vram_total_mb: number;
+  vram_used_gb: number;
+  vram_total_gb: number;
+  shared_used_mb: number;
+  shared_total_mb: number;
+  temperature_c?: number | null;
+  power_draw_w?: number | null;
+  power_limit_w?: number | null;
+  fan_speed_pct?: number | null;
+  fan_rpm?: number | null;
+  fan_label?: string | null;
+  clock_graphics_mhz?: number | null;
+  clock_max_graphics_mhz?: number | null;
+  clock_memory_mhz?: number | null;
+  clock_max_memory_mhz?: number | null;
+  clock_soc_mhz?: number | null;
+  active_engines?: Record<string, number>;
+  pytorch_cuda_active?: boolean;
+  compute_role?: string;
+  telemetry_source?: string;
+  trend?: KpiTrendPoint[];
+  current_task?: string;
+  assigned_project?: string;
+  active_jobs?: number;
+  uptime?: string;
 }
 
 export interface ClusterLoad {
@@ -151,6 +208,16 @@ export interface ClusterLoad {
   overall_utilization_pct: number;
   trend: KpiTrendPoint[];
   nodes: GpuNode[];
+  hostname?: string;
+  os_label?: string;
+  cpu_pct?: number;
+  cpu_cores?: number;
+  ram_used_gb?: number;
+  ram_total_gb?: number;
+  gpu_count?: number;
+  dedicated_count?: number;
+  integrated_count?: number;
+  active_backend?: string;
 }
 
 export interface QueueResponse {

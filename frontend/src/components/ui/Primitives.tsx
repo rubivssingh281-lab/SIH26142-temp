@@ -38,9 +38,10 @@ export function StatusBadge({ status, plain = false }: { status: JobStatus; plai
     return <span className={cn("text-[13px] font-medium", s.cls.split(" ")[0])}>{s.label}</span>;
   }
   const Icon = s.icon;
+  const spinning = status === "processing" || status === "preprocessing" || status === "inference" || status === "postprocessing" || status === "validation";
   return (
-    <span className={cn("inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium", s.cls)}>
-      <Icon size={13} className={status === "processing" ? "animate-spin" : ""} />
+    <span className={cn("inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium whitespace-nowrap", s.cls)}>
+      <Icon size={13} className={spinning ? "animate-spin" : ""} />
       {s.label}
     </span>
   );
@@ -117,7 +118,7 @@ export function Donut({
   size = 56,
   stroke = 6,
   color = "#0F8C7F",
-  track = "#EBE9E3",
+  track = "rgb(var(--color-line))",
   showLabel = true,
 }: {
   value: number;
@@ -167,7 +168,7 @@ export function Toggle({ checked, onChange }: { checked: boolean; onChange?: (v:
     >
       <span
         className={cn(
-          "absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-[left] duration-200",
+          "toggle-knob absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-[left] duration-200",
           checked ? "left-[23px]" : "left-[3px]"
         )}
       />
