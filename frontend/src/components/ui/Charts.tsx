@@ -14,6 +14,7 @@ import {
   ReferenceLine,
 } from "recharts";
 import type { KpiTrendPoint, CorrelationPoint, MetricTrendRow } from "@/lib/types";
+import { useDarkMode } from "@/lib/theme";
 
 /* --------------------------------------------------- Pure-SVG sparkline */
 export function Sparkline({
@@ -72,15 +73,25 @@ export function MiniArea({ data, color = "#0F8C7F" }: { data: KpiTrendPoint[]; c
 
 /* ------------------------------------------- GPU cluster utilization line */
 export function UtilizationChart({ data }: { data: KpiTrendPoint[] }) {
+  const isDark = useDarkMode();
+  const gridStroke = isDark ? "#282C37" : "#EFEDE8";
+  const tickFill = isDark ? "#8E95A5" : "#A6A196";
+  const tooltipStyle = {
+    fontSize: 12,
+    borderRadius: 8,
+    border: `1px solid ${isDark ? "#282C37" : "#EBE9E3"}`,
+    backgroundColor: isDark ? "#171A21" : "#FFFFFF",
+    color: isDark ? "#F3F4F6" : "#221F1A",
+  };
   const withLabels = data.map((d, i) => ({ ...d, label: `${String(i).padStart(2, "0")}:00` }));
   return (
     <ResponsiveContainer width="100%" height={150}>
       <LineChart data={withLabels} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
-        <CartesianGrid vertical={false} stroke="#EFEDE8" />
-        <XAxis dataKey="label" tick={{ fontSize: 10, fill: "#A6A196" }} tickLine={false} axisLine={false} interval={5} />
-        <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "#A6A196" }} tickLine={false} axisLine={false} ticks={[0, 25, 50, 75, 100]} />
+        <CartesianGrid vertical={false} stroke={gridStroke} />
+        <XAxis dataKey="label" tick={{ fontSize: 10, fill: tickFill }} tickLine={false} axisLine={false} interval={5} />
+        <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: tickFill }} tickLine={false} axisLine={false} ticks={[0, 25, 50, 75, 100]} />
         <Tooltip
-          contentStyle={{ fontSize: 12, borderRadius: 8, border: "1px solid #EBE9E3" }}
+          contentStyle={tooltipStyle}
           formatter={(v) => [`${v}%`, "Utilization"]}
         />
         <Line type="monotone" dataKey="v" stroke="#0F8C7F" strokeWidth={2.2} dot={false} />
@@ -99,13 +110,24 @@ const TREND_SERIES = [
 ] as const;
 
 export function MetricTrendChart({ data }: { data: MetricTrendRow[] }) {
+  const isDark = useDarkMode();
+  const gridStroke = isDark ? "#282C37" : "#EFEDE8";
+  const axisStroke = isDark ? "#282C37" : "#EBE9E3";
+  const tickFill = isDark ? "#8E95A5" : "#A6A196";
+  const tooltipStyle = {
+    fontSize: 12,
+    borderRadius: 8,
+    border: `1px solid ${isDark ? "#282C37" : "#EBE9E3"}`,
+    backgroundColor: isDark ? "#171A21" : "#FFFFFF",
+    color: isDark ? "#F3F4F6" : "#221F1A",
+  };
   return (
     <ResponsiveContainer width="100%" height={300}>
       <LineChart data={data} margin={{ top: 8, right: 8, bottom: 8, left: -12 }}>
-        <CartesianGrid vertical={false} stroke="#EFEDE8" />
-        <XAxis dataKey="run" tick={{ fontSize: 9.5, fill: "#A6A196" }} tickLine={false} axisLine={{ stroke: "#EBE9E3" }} angle={0} />
-        <YAxis tick={{ fontSize: 10, fill: "#A6A196" }} tickLine={false} axisLine={false} />
-        <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8, border: "1px solid #EBE9E3" }} />
+        <CartesianGrid vertical={false} stroke={gridStroke} />
+        <XAxis dataKey="run" tick={{ fontSize: 9.5, fill: tickFill }} tickLine={false} axisLine={{ stroke: axisStroke }} angle={0} />
+        <YAxis tick={{ fontSize: 10, fill: tickFill }} tickLine={false} axisLine={false} />
+        <Tooltip contentStyle={tooltipStyle} />
         <Legend iconType="plainline" wrapperStyle={{ fontSize: 12, paddingBottom: 8 }} verticalAlign="top" height={30} />
         {TREND_SERIES.map((s) => (
           <Line key={s.key} type="monotone" dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={2} dot={{ r: 2.5 }} />
@@ -117,18 +139,30 @@ export function MetricTrendChart({ data }: { data: MetricTrendRow[] }) {
 
 /* --------------------------------- Uncertainty vs accuracy scatter */
 export function CorrelationScatter({ points }: { points: CorrelationPoint[] }) {
+  const isDark = useDarkMode();
+  const gridStroke = isDark ? "#282C37" : "#EFEDE8";
+  const axisStroke = isDark ? "#282C37" : "#EBE9E3";
+  const tickFill = isDark ? "#8E95A5" : "#A6A196";
+  const labelFill = isDark ? "#8E95A5" : "#8A857B";
+  const tooltipStyle = {
+    fontSize: 12,
+    borderRadius: 8,
+    border: `1px solid ${isDark ? "#282C37" : "#EBE9E3"}`,
+    backgroundColor: isDark ? "#171A21" : "#FFFFFF",
+    color: isDark ? "#F3F4F6" : "#221F1A",
+  };
   return (
     <ResponsiveContainer width="100%" height={300}>
       <ScatterChart margin={{ top: 8, right: 12, bottom: 16, left: -6 }}>
-        <CartesianGrid stroke="#EFEDE8" />
+        <CartesianGrid stroke={gridStroke} />
         <XAxis
           type="number"
           dataKey="uncertainty"
           domain={[0, 1]}
-          tick={{ fontSize: 10, fill: "#A6A196" }}
+          tick={{ fontSize: 10, fill: tickFill }}
           tickLine={false}
-          axisLine={{ stroke: "#EBE9E3" }}
-          label={{ value: "Model Uncertainty (Normalized)", position: "insideBottom", offset: -8, fontSize: 11, fill: "#8A857B" }}
+          axisLine={{ stroke: axisStroke }}
+          label={{ value: "Model Uncertainty (Normalized)", position: "insideBottom", offset: -8, fontSize: 11, fill: labelFill }}
         />
         <YAxis
           type="number"
@@ -136,10 +170,10 @@ export function CorrelationScatter({ points }: { points: CorrelationPoint[] }) {
           scale="log"
           domain={[0.01, 10]}
           ticks={[0.01, 0.1, 1, 10]}
-          tick={{ fontSize: 10, fill: "#A6A196" }}
+          tick={{ fontSize: 10, fill: tickFill }}
           tickLine={false}
           axisLine={false}
-          label={{ value: "Actual Error (RMSE)", angle: -90, position: "insideLeft", offset: 18, fontSize: 11, fill: "#8A857B" }}
+          label={{ value: "Actual Error (RMSE)", angle: -90, position: "insideLeft", offset: 18, fontSize: 11, fill: labelFill }}
         />
         <ReferenceLine
           segment={[
@@ -149,7 +183,7 @@ export function CorrelationScatter({ points }: { points: CorrelationPoint[] }) {
           stroke="#D6532B"
           strokeDasharray="5 4"
         />
-        <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8, border: "1px solid #EBE9E3" }} />
+        <Tooltip contentStyle={tooltipStyle} />
         <Scatter data={points} fill="#0F8C7F" fillOpacity={0.7} />
       </ScatterChart>
     </ResponsiveContainer>

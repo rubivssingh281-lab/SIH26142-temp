@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { applyDarkMode, DARK_MODE_STORAGE_KEY } from "./theme";
 
 export interface AuthUser {
   id: string | number;
@@ -94,7 +95,7 @@ export function getEffectiveUser(): CurrentUserProfile {
       clearance_level: "Level 3 - Confidential",
       region: "New Delhi, India",
       lastLogin: "Active Session",
-      darkMode: false,
+      darkMode: typeof window !== "undefined" ? localStorage.getItem(DARK_MODE_STORAGE_KEY) === "true" : false,
       emailDigest: "Daily",
       landingPage: "Dashboard",
       timezone: "(GMT+05:30) Asia/Kolkata (IST)",
@@ -147,7 +148,7 @@ export function getEffectiveUser(): CurrentUserProfile {
     clearance_level: "Level 3 - Confidential",
     region: "New Delhi, India",
     lastLogin: "Active Session",
-    darkMode: false,
+    darkMode: localStorage.getItem(DARK_MODE_STORAGE_KEY) === "true",
     emailDigest: "Daily",
     landingPage: "Dashboard",
     timezone: "(GMT+05:30) Asia/Kolkata (IST)",
@@ -167,6 +168,9 @@ export function updateCurrentUser(updates: Partial<CurrentUserProfile>): Current
   try {
     localStorage.setItem("bhudristi_user", JSON.stringify(updated));
     localStorage.setItem("ip-sakti-user", JSON.stringify(updated));
+    if (updates.darkMode !== undefined) {
+      applyDarkMode(Boolean(updated.darkMode));
+    }
     window.dispatchEvent(new CustomEvent("bhudristi-user-updated", { detail: updated }));
   } catch (e) {
     console.warn("Could not save updated user to localStorage:", e);
@@ -258,6 +262,7 @@ export function setBrowserSession(token: string, user?: AuthUser | null) {
 
     localStorage.setItem("bhudristi_user", JSON.stringify(fullUser));
     localStorage.setItem("ip-sakti-user", JSON.stringify(fullUser));
+    applyDarkMode(fullUser.darkMode);
     window.dispatchEvent(new CustomEvent("bhudristi-user-updated", { detail: fullUser }));
   }
 

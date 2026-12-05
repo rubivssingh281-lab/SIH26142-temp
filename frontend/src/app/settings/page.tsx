@@ -27,7 +27,8 @@ import { Card, Toggle, Checkbox, RatingChip, Button } from "@/components/ui/Prim
 import { LoadingState, ErrorState } from "@/components/ui/PageState";
 import type { ModelType } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { authApi, logoutUser, useCurrentUser, updateCurrentUser, getEffectiveUser, deriveInitials } from "@/lib/auth";
+import { authApi, getAuthToken, logoutUser, useCurrentUser, updateCurrentUser, getEffectiveUser, deriveInitials } from "@/lib/auth";
+import { applyDarkMode } from "@/lib/theme";
 
 import { Camera, Clock3, MapPin, Monitor, LogOut } from "lucide-react";
 
@@ -64,8 +65,15 @@ function SelectField({ label, value, options, onChange }: any) {
 
 function CustomToggle({ enabled, onToggle }: { enabled: boolean; onToggle: () => void }) {
   return (
-    <button type="button" aria-pressed={enabled} onClick={onToggle} className={`relative h-6 w-11 rounded-full transition-all ${enabled ? "bg-emerald-600" : "bg-slate-300"}`}>
-      <span className={`absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-all ${enabled ? "left-[22px]" : "left-[3px]"}`} />
+    <button
+      type="button"
+      role="switch"
+      aria-checked={enabled}
+      aria-pressed={enabled}
+      onClick={onToggle}
+      className={`relative h-6 w-11 shrink-0 rounded-full transition-all cursor-pointer ${enabled ? "bg-emerald-600" : "bg-slate-300 dark:bg-slate-600"}`}
+    >
+      <span className={`toggle-knob absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-all ${enabled ? "left-[22px]" : "left-[3px]"}`} />
     </button>
   );
 }
@@ -555,6 +563,21 @@ function SettingsContent() {
     }
   }, [user, loadedUserKey]);
 
+  useEffect(() => {
+    setDarkMode(Boolean(user.darkMode));
+  }, [user.darkMode]);
+
+  const handleToggleDarkMode = () => {
+    const nextDark = !darkMode;
+    setDarkMode(nextDark);
+    applyDarkMode(nextDark);
+    updateCurrentUser({ darkMode: nextDark });
+    toast(nextDark ? "Dark mode enabled" : "Light mode enabled", "info");
+    if (getAuthToken()) {
+      authApi.updateProfile({ darkMode: nextDark }).catch(() => {});
+    }
+  };
+
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -620,6 +643,7 @@ function SettingsContent() {
     setRegion(current.region);
     setPhotoURL(current.photoURL);
     setDarkMode(current.darkMode);
+    applyDarkMode(current.darkMode);
     setEmailDigest(current.emailDigest || "Daily");
     setLandingPage(current.landingPage || "Dashboard");
     setTimezone(current.timezone || "(GMT+05:30) Asia/Kolkata (IST)");
@@ -2615,8 +2639,11 @@ function SettingsContent() {
                 <SectionCard title="Preferences">
                   <div className="space-y-0">
                     <div className="flex items-center justify-between border-b border-slate-100 py-4">
-                      <div className="text-[13px] font-medium text-slate-700">Dark Mode</div>
-                      <CustomToggle enabled={darkMode} onToggle={() => setDarkMode(!darkMode)} />
+                      <div>
+                        <div className="text-[13px] font-medium text-slate-700">Dark Mode</div>
+                        <div className="text-[11.5px] text-slate-500">Switch interface between light and dark theme</div>
+                      </div>
+                      <CustomToggle enabled={darkMode} onToggle={handleToggleDarkMode} />
                     </div>
                     <div className="flex flex-col gap-2 border-b border-slate-100 py-4 sm:flex-row sm:items-center sm:justify-between">
                       <div className="text-[13px] font-medium text-slate-700">Email Digest Frequency</div>
