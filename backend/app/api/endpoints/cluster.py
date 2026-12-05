@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import datetime
 import gc
 import logging
 import os
-import shutil
 import sys
+from pathlib import Path
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,10 +14,11 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Principal, get_current_principal, owner_key
+from app.core.config import settings
 from app.core.dependencies import get_db
 from app.db.models import Job
 from app.services import notification_service
-from app.services.host_telemetry import host_memory_gb, host_storage_stats
+from app.services.host_telemetry import collect_host_telemetry, host_memory_gb
 from app.services.providers import get_inference_status
 
 logger = logging.getLogger(__name__)
@@ -28,16 +30,6 @@ _CLUSTER_STATE: Dict[str, Any] = {
     "last_rebalance_at": None,
     "node_restarts": {"node-01": 0, "node-02": 0, "node-03": 0},
 }
-
-
-def _host_memory_gb() -> tuple[float, float]:
-    used_gb, total_gb, _ = host_memory_gb()
-    return used_gb, total_gb
-
-
-def _host_disk_gb() -> tuple[float, float]:
-    disk = host_storage_stats(".")
-    return float(disk["used_gb"]), float(disk["total_gb"])
 
 
 def _uptime_str() -> str:
@@ -53,53 +45,44 @@ def _uptime_str() -> str:
     return f"{mins}m {secs % 60}s"
 
 
-async def _build_cluster_snapshot(db: AsyncSession, principal: Principal) -> Dict[str, Any]:
+async def _build_cluster_snapshot(
+    db: AsyncSession,
+    principal: Principal,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
     user_owner = owner_key(principal)
     stmt = select(Job).order_by(Job.created_at.desc())
     if user_owner != "anonymous":
         stmt = stmt.where(Job.owner_id == user_owner)
     else:
         stmt = stmt.where(or_(Job.owner_id == "anonymous", Job.owner_id.is_(None)))
-    user_jobs = (await db.execute(stmt)).scalars().all()
+
+    storage_dir = Path(settings.LOCAL_STORAGE_DIR)
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    res, host = await asyncio.gather(
+        db.execute(stmt),
+        asyncio.to_thread(collect_host_telemetry, str(storage_dir), force_refresh),
+    )
+    user_jobs = res.scalars().all()
 
     processing_statuses = {"processing", "preprocessing", "inference", "postprocessing", "validation", "queued"}
     active_jobs = [j for j in user_jobs if j.status in processing_statuses]
     done_jobs = [j for j in user_jobs if j.status in ("done", "completed")]
 
-    ram_used, ram_total = _host_memory_gb()
-    disk_used, disk_total = _host_disk_gb()
-    cpu_cores = os.cpu_count() or 4
+    ram_used = float(host.get("ram_used_gb") or 0.0)
+    ram_total = float(host.get("ram_total_gb") or 16.0)
+    disk_used = float(host.get("disk_used_gb") or 0.0)
+    disk_total = float(host.get("disk_total_gb") or 1.0)
+    cpu_cores = int(host.get("cpu_cores") or os.cpu_count() or 4)
+    cpu_pct = int(host.get("cpu_pct") or 0)
+    acpi_temp = host.get("acpi_temp_c")
     ml_info = get_inference_status()
-
-    cuda_available = False
-    device_label = f"PyTorch {str(ml_info.get('device', 'cpu')).upper()} ({cpu_cores} cores)"
-    vram_total = ram_total
-    vram_used = ram_used
-    try:
-        import torch
-
-        cuda_available = torch.cuda.is_available()
-        if cuda_available:
-            props = torch.cuda.get_device_properties(0)
-            device_label = props.name
-            vram_total = round(props.total_memory / (1024 ** 3), 2)
-            vram_used = round(torch.cuda.memory_allocated(0) / (1024 ** 3), 2)
-    except Exception:
-        pass
-
-    active_count = len(active_jobs)
-    ram_pct = round(min(98.0, (ram_used / max(0.1, ram_total)) * 100.0))
-    primary_util = min(96, max(ram_pct if cuda_available else 14, 14 + active_count * 26))
-    preproc_util = min(92, 10 + active_count * 18)
-    val_util = min(88, 8 + min(len(done_jobs), 5) * 4 + active_count * 12)
-    avg_tp = round(
-        sum(float(j.throughput_mbps or 0.0) for j in done_jobs[:5]) / max(1, len(done_jobs[:5]))
-        if done_jobs
-        else 0.0,
-        2,
-    )
-    uptime = _uptime_str()
     weights_ok = bool(ml_info.get("weights_present"))
+
+    raw_gpus: List[Dict[str, Any]] = host.get("gpus") or []
+    cuda_available = bool(host.get("cuda_available"))
+    active_count = len(active_jobs)
+    uptime = _uptime_str()
 
     latest_task = f"{active_jobs[0].id} ({active_jobs[0].model.upper()} ×4)" if active_jobs else (
         f"Ready · Last: {done_jobs[0].id}" if done_jobs else "Idle · Ready for GeoSRNet inference"
@@ -110,23 +93,56 @@ async def _build_cluster_snapshot(db: AsyncSession, principal: Principal) -> Dic
         else (done_jobs[0].project_name or "Workspace" if done_jobs else "GeoSRNet Standby Pool")
     )
 
+    # Enrich each real physical GPU (Dedicated & Integrated) with active job assignment
+    gpus_out: List[Dict[str, Any]] = []
+    for g in raw_gpus:
+        is_primary_compute = bool(g.get("pytorch_cuda_active")) or (
+            not cuda_available and g.get("gpu_type") == "dedicated"
+        )
+        gpus_out.append({
+            **g,
+            "current_task": latest_task if is_primary_compute else "Display Compositing & DirectX/Vulkan Shared Pool",
+            "assigned_project": latest_proj if is_primary_compute else "Host Graphics Runtime",
+            "active_jobs": active_count if is_primary_compute else 0,
+            "uptime": uptime,
+        })
+
+    avg_tp = round(
+        sum(float(j.throughput_mbps or 0.0) for j in done_jobs[:5]) / max(1, len(done_jobs[:5]))
+        if done_jobs
+        else 0.0,
+        2,
+    )
+
+    primary_gpu = gpus_out[0] if gpus_out else None
+    p_vram_used = float(primary_gpu["vram_used_gb"]) if primary_gpu else ram_used
+    p_vram_total = float(primary_gpu["vram_total_gb"]) if primary_gpu else ram_total
+    p_util = int(primary_gpu["utilization_pct"]) if (primary_gpu and cuda_available) else max(cpu_pct, int(primary_gpu["utilization_pct"]) if primary_gpu else cpu_pct)
+    p_temp = primary_gpu.get("temperature_c") if primary_gpu else acpi_temp
+    p_power = primary_gpu.get("power_draw_w") if primary_gpu else None
+    p_power_max = primary_gpu.get("power_limit_w") if primary_gpu else None
+    p_fan = primary_gpu.get("fan_speed_pct") if primary_gpu else None
+
+    integrated_gpu = next((g for g in gpus_out if g.get("gpu_type") == "integrated"), None)
+
     nodes: List[Dict[str, Any]] = [
         {
             "id": "node-01",
             "name": "GeoSRNet-Infer-01",
             "role": "Primary CNN Inference Worker" if weights_ok else "Fallback Inference Worker",
-            "model": device_label,
-            "gpu": device_label,
-            "vramUsed": vram_used,
-            "vramTotal": vram_total,
-            "util": primary_util,
-            "utilization": primary_util,
-            "temp": 48 + min(26, active_count * 6),
-            "temperature": 48 + min(26, active_count * 6),
-            "powerWatts": 65 + active_count * 45,
-            "powerMax": 250,
-            "fanSpeedPct": min(95, 35 + active_count * 18),
-            "status": "active" if active_count > 0 else ("standby" if ml_info.get("torch_available") else "throttled"),
+            "model": host.get("device_name") or f"PyTorch {str(ml_info.get('device', 'cpu')).upper()}",
+            "gpu": primary_gpu["name"] if primary_gpu else f"Host CPU ({cpu_cores} cores)",
+            "vramUsed": p_vram_used,
+            "vramTotal": p_vram_total,
+            "util": p_util,
+            "utilization": p_util,
+            "temp": p_temp,
+            "temperature": p_temp,
+            "powerWatts": p_power,
+            "powerMax": p_power_max,
+            "fanSpeedPct": p_fan,
+            "fanLabel": primary_gpu.get("fan_label") if primary_gpu else "System Thermal",
+            "status": "active" if (active_count > 0 or p_util >= 15) else ("standby" if ml_info.get("torch_available") else "throttled"),
             "jobsRunning": active_count,
             "throughput": round(avg_tp or (42.5 if weights_ok else 18.0), 1),
             "uptime": uptime,
@@ -139,15 +155,16 @@ async def _build_cluster_snapshot(db: AsyncSession, principal: Principal) -> Dic
             "role": "GeoTIFF & Band Normalization",
             "model": f"Host CPU · {cpu_cores} Logical Cores",
             "gpu": f"Host CPU · {cpu_cores} Logical Cores",
-            "vramUsed": round(ram_used * 0.45, 2),
+            "vramUsed": round(ram_used, 2),
             "vramTotal": ram_total,
-            "util": preproc_util,
-            "utilization": preproc_util,
-            "temp": 45 + min(22, active_count * 5),
-            "temperature": 45 + min(22, active_count * 5),
-            "powerWatts": 42 + active_count * 25,
-            "powerMax": 150,
-            "fanSpeedPct": min(90, 30 + active_count * 15),
+            "util": cpu_pct,
+            "utilization": cpu_pct,
+            "temp": integrated_gpu.get("temperature_c") if integrated_gpu else acpi_temp,
+            "temperature": integrated_gpu.get("temperature_c") if integrated_gpu else acpi_temp,
+            "powerWatts": integrated_gpu.get("power_draw_w") if integrated_gpu else None,
+            "powerMax": integrated_gpu.get("power_limit_w") if integrated_gpu else None,
+            "fanSpeedPct": integrated_gpu.get("fan_speed_pct") if integrated_gpu else None,
+            "fanLabel": integrated_gpu.get("fan_label") if integrated_gpu else "APU / CPU Cooler",
             "status": "active" if active_count > 0 else "standby",
             "jobsRunning": sum(1 for j in active_jobs if j.status in ("queued", "preprocessing")),
             "throughput": round((avg_tp * 0.8) if avg_tp else 36.2, 1),
@@ -160,16 +177,17 @@ async def _build_cluster_snapshot(db: AsyncSession, principal: Principal) -> Dic
             "name": "Spectral-Val-03",
             "role": "PSNR / SSIM / NDVI Verification",
             "model": f"SciPy + PIL Engine (Python {sys.version_info.major}.{sys.version_info.minor})",
-            "gpu": f"SciPy + PIL Engine (Python {sys.version_info.major}.{sys.version_info.minor})",
-            "vramUsed": round(ram_used * 0.25, 2),
-            "vramTotal": ram_total,
-            "util": val_util,
-            "utilization": val_util,
-            "temp": 42 + min(18, len(done_jobs)),
-            "temperature": 42 + min(18, len(done_jobs)),
-            "powerWatts": 32 + min(40, len(done_jobs) * 3),
-            "powerMax": 120,
-            "fanSpeedPct": 32,
+            "gpu": integrated_gpu["name"] if integrated_gpu else f"Host CPU ({cpu_cores}c)",
+            "vramUsed": round(float(integrated_gpu["vram_used_gb"]), 2) if integrated_gpu else round(ram_used * 0.25, 2),
+            "vramTotal": round(float(integrated_gpu["vram_total_gb"]), 2) if integrated_gpu else ram_total,
+            "util": int(integrated_gpu["utilization_pct"]) if integrated_gpu else cpu_pct,
+            "utilization": int(integrated_gpu["utilization_pct"]) if integrated_gpu else cpu_pct,
+            "temp": acpi_temp or (integrated_gpu.get("temperature_c") if integrated_gpu else None),
+            "temperature": acpi_temp or (integrated_gpu.get("temperature_c") if integrated_gpu else None),
+            "powerWatts": integrated_gpu.get("power_draw_w") if integrated_gpu else None,
+            "powerMax": None,
+            "fanSpeedPct": None,
+            "fanLabel": "EC System Cooling",
             "status": "active" if (active_count > 0 or len(done_jobs) > 0) else "standby",
             "jobsRunning": sum(1 for j in active_jobs if j.status in ("postprocessing", "validation")),
             "throughput": round((avg_tp * 0.65) if avg_tp else 29.4, 1),
@@ -179,17 +197,39 @@ async def _build_cluster_snapshot(db: AsyncSession, principal: Principal) -> Dic
         },
     ]
 
+    temps = [float(g["temperature_c"]) for g in gpus_out if g.get("temperature_c") is not None]
+    powers = [float(g["power_draw_w"]) for g in gpus_out if g.get("power_draw_w") is not None]
+
     return {
+        "gpus": gpus_out,
         "nodes": nodes,
         "summary": {
             "total_jobs": len(user_jobs),
             "active_jobs": active_count,
             "completed_jobs": len(done_jobs),
+            "cpu_pct": cpu_pct,
             "cpu_cores": cpu_cores,
+            "vcpu_limit": host.get("vcpu_limit"),
             "ram_used_gb": ram_used,
             "ram_total_gb": ram_total,
+            "ram_pct": host.get("ram_pct"),
             "disk_used_gb": disk_used,
             "disk_total_gb": disk_total,
+            "hostname": host.get("hostname"),
+            "os_label": host.get("os_label"),
+            "environment": host.get("environment") or {},
+            "probe_sources": host.get("probe_sources") or [],
+            "probe_note": host.get("probe_note") or "",
+            "gpu_count": len(gpus_out),
+            "dedicated_gpu_count": host.get("dedicated_gpu_count", 0),
+            "integrated_gpu_count": host.get("integrated_gpu_count", 0),
+            "total_vram_gb": host.get("total_vram_gb", 0.0),
+            "used_vram_gb": host.get("used_vram_gb", 0.0),
+            "max_gpu_temp_c": round(max(temps), 1) if temps else acpi_temp,
+            "total_gpu_power_w": round(sum(powers), 1) if powers else None,
+            "acpi_temp_c": acpi_temp,
+            "torch_version": host.get("torch_version"),
+            "cuda_available": cuda_available,
             "active_backend": ml_info.get("active_backend"),
             "weights_present": weights_ok,
             "weights_sha256_verified": ml_info.get("weights_sha256_verified"),
@@ -202,10 +242,11 @@ async def _build_cluster_snapshot(db: AsyncSession, principal: Principal) -> Dic
 
 @router.get("/cluster/status")
 async def get_cluster_status(
+    refresh: bool = False,
     principal: Principal = Depends(get_current_principal),
     db: AsyncSession = Depends(get_db),
 ):
-    return await _build_cluster_snapshot(db, principal)
+    return await _build_cluster_snapshot(db, principal, force_refresh=refresh)
 
 
 @router.post("/cluster/flush")
@@ -213,7 +254,7 @@ async def flush_cluster_cache(
     principal: Principal = Depends(get_current_principal),
     db: AsyncSession = Depends(get_db),
 ):
-    before_used, _ = _host_memory_gb()
+    before_used, _, _ = host_memory_gb()
     collected = gc.collect()
     try:
         import torch
@@ -222,7 +263,7 @@ async def flush_cluster_cache(
             torch.cuda.empty_cache()
     except Exception:
         pass
-    after_used, _ = _host_memory_gb()
+    after_used, _, _ = host_memory_gb()
     freed_mb = max(0.0, round((before_used - after_used) * 1024, 1))
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     _CLUSTER_STATE["last_flush_at"] = now_iso
@@ -257,7 +298,10 @@ async def rebalance_cluster_queue(
     if user_owner != "anonymous":
         stmt = stmt.where(Job.owner_id == user_owner)
     active = (await db.execute(stmt)).scalars().all()
-    worker_names = ["GeoSRNet-Infer-01", "Rasterio-Preproc-02", "Spectral-Val-03"]
+    host_info = await asyncio.to_thread(collect_host_telemetry, settings.LOCAL_STORAGE_DIR)
+    gpus = host_info.get("gpus") or []
+    host_tag = host_info.get("hostname") or "LocalHost"
+    worker_names = [f"{host_tag} · {g['name']}" for g in gpus] or [f"{host_tag} · Local-Worker"]
     for idx, job in enumerate(active):
         job.compute_node = worker_names[idx % len(worker_names)]
     if active:
@@ -270,7 +314,7 @@ async def rebalance_cluster_queue(
         org_id=principal.org_id,
         notif_type="info",
         title="Queue Rebalanced",
-        message=f"Balanced {len(active)} active/queued jobs across 3 compute workers.",
+        message=f"Balanced {len(active)} active/queued jobs across {len(worker_names)} compute devices.",
         href="/cluster",
         tag="Scheduler",
     )
@@ -278,7 +322,7 @@ async def rebalance_cluster_queue(
     return {
         "status": "ok",
         "rebalanced_jobs": len(active),
-        "message": f"Rebalanced {len(active)} active/queued pipeline jobs across worker nodes.",
+        "message": f"Rebalanced {len(active)} active/queued pipeline jobs across {len(worker_names)} compute devices.",
         **snapshot,
     }
 
@@ -290,7 +334,7 @@ async def restart_cluster_node(
     db: AsyncSession = Depends(get_db),
 ):
     valid_nodes = {"node-01", "node-02", "node-03"}
-    if node_id not in valid_nodes:
+    if node_id not in valid_nodes and not node_id.startswith("gpu-"):
         raise HTTPException(status_code=404, detail=f"Unknown worker node: {node_id}")
 
     gc.collect()
@@ -302,8 +346,8 @@ async def restart_cluster_node(
         owner_id=owner_key(principal),
         org_id=principal.org_id,
         notif_type="system",
-        title=f"Worker {node_id} Restarted",
-        message=f"Re-initialized runtime and verified GeoSRNet weights (backend={ml_info.get('active_backend')}).",
+        title=f"Worker {node_id} Re-initialized",
+        message=f"Re-initialized runtime and re-probed host GPUs (backend={ml_info.get('active_backend')}).",
         href="/cluster",
         tag="Restart",
     )

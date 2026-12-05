@@ -186,6 +186,17 @@ async def dashboard(
             "date": acq,
         })
 
+    host_gpus = host.get("gpus") or []
+    gpu_summary = (
+        f"{len(host_gpus)} GPU{'s' if len(host_gpus) != 1 else ''} · {host_gpus[0]['name']}"
+        if host_gpus
+        else host["device_name"]
+    )
+    gpu_tile_label = (
+        f"GPUs ({host.get('dedicated_gpu_count', 0)}d / {host.get('integrated_gpu_count', 0)}i)"
+        if host_gpus
+        else "CPU / Compute"
+    )
     return {
         "stats": {
             "total_projects": total_projects,
@@ -205,10 +216,10 @@ async def dashboard(
         "system_status": {
             "gpu_cluster": {
                 "health": "healthy" if ml_info.get("torch_available") else "degraded",
-                "utilization_pct": host["cpu_pct"],
-                "trend": host["cpu_trend"],
-                "label": "CPU / Compute",
-                "detail": f"{host['cpu_pct']}% · {host['device_name']}",
+                "utilization_pct": max(int(host.get("gpu_util_pct") or 0), host["cpu_pct"]),
+                "trend": host.get("gpu_trend") if host_gpus else host["cpu_trend"],
+                "label": gpu_tile_label,
+                "detail": f"{host['cpu_pct']}% CPU · {gpu_summary}",
             },
             "storage": {
                 "used_pct": host["disk_pct"],

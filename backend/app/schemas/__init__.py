@@ -73,6 +73,7 @@ class JobSummary(BaseModel):
     status: JobStatus
     date: str
     resolution_gain: str
+    stage: str | None = None
     progress: int | None = None
     compute_node: str | None = None
     gpu: str | None = None
@@ -128,17 +129,41 @@ class QueueStats(BaseModel):
     processing: int
     avg_progress_pct: int
     completed_today: int
+    completed_total: int = 0
     failed: int
+    total: int = 0
 
 class GpuNode(BaseModel):
     name: str
     utilization_pct: int
+    id: str | None = None
+    gpu_type: str | None = None
+    vendor: str | None = None
+    status: str | None = None
+    temperature_c: float | None = None
+    power_draw_w: float | None = None
+    power_limit_w: float | None = None
+    vram_used_gb: float | None = None
+    vram_total_gb: float | None = None
+    fan_label: str | None = None
+    clock_graphics_mhz: int | None = None
+    compute_role: str | None = None
 
 class ClusterLoad(BaseModel):
     health: str
     overall_utilization_pct: int
     trend: list[KpiTrendPoint]
     nodes: list[GpuNode]
+    hostname: str | None = None
+    os_label: str | None = None
+    cpu_pct: int | None = None
+    cpu_cores: int | None = None
+    ram_used_gb: float | None = None
+    ram_total_gb: float | None = None
+    gpu_count: int = 0
+    dedicated_count: int = 0
+    integrated_count: int = 0
+    active_backend: str | None = None
 
 class QueueResponse(BaseModel):
     stats: QueueStats

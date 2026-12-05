@@ -352,3 +352,134 @@ def test_dashboard_live_pc_telemetry_and_recent_job_mapping(
     assert good_del.status_code == 200
     assert good_del.json()["deleted_jobs"] >= 1
     assert env.client.get(f"/api/v1/jobs/{job_id}", headers=env.alice_headers).status_code == 404
+
+
+def test_live_queue_stages_and_multigpu_cluster(
+    isolated_env, monkeypatch: pytest.MonkeyPatch
+):
+    import datetime
+    import os
+    from app.repository.storage import object_storage
+
+    env = isolated_env
+
+    async def _noop_enqueue(db, job_id, background_tasks=None):
+        return True, ""
+
+    monkeypatch.setattr(JobService, "enqueue_job", staticmethod(_noop_enqueue))
+
+    sub = env.client.post(
+        "/api/v1/jobs",
+        headers=env.alice_headers,
+        json={
+            "project": "Live Queue Probe",
+            "job_name": "Siachen Tile",
+            "satellite_source": "sentinel-2",
+            "model": "cnn",
+            "target_resolution_m": 2.5,
+        },
+    )
+    assert sub.status_code in (200, 201, 202), sub.text
+    job_id = sub.json()["job_id"]
+
+    # Put job in-flight at 'inference' (45%) with LR preview already emitted
+    object_storage.write_object(job_id, "preview/original.png", b"\x89PNG\r\n\x1a\n")
+
+    async def _mark_inflight():
+        started = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=6)
+        async with env.session_factory() as s:
+            await s.execute(
+                update(Job)
+                .where(Job.id == job_id)
+                .values(status="inference", stage="running_model", progress=45, started_at=started)
+            )
+            await s.commit()
+
+    asyncio.run(_mark_inflight())
+
+    q_alice = env.client.get("/api/v1/queue", headers=env.alice_headers).json()
+    assert q_alice["stats"]["processing"] == 1
+    assert q_alice["stats"]["total"] >= 1
+    row = next(j for j in q_alice["jobs"] if j["job_id"] == job_id)
+    assert row["status"] == "inference"
+    assert row["progress"] == 45
+    assert "45%" in row["eta"]
+    assert "ago" in row["started"]
+    assert row["lr_thumb"] == f"/api/v1/jobs/{job_id}/tiles/original"
+    assert env.client.get(f"/api/v1/jobs/{job_id}/tiles/original?token={env.alice_token}").status_code == 200
+
+    # Bob stays isolated on queue counts & rows
+    q_bob = env.client.get("/api/v1/queue", headers=env.bob_headers).json()
+    assert q_bob["stats"]["processing"] == 0
+    assert q_bob["jobs"] == []
+
+    # Cluster returns real host GPUs (dedicated + integrated when present)
+    cl = env.client.get("/api/v1/cluster/status", headers=env.alice_headers).json()
+    assert "gpus" in cl
+    assert cl["summary"]["gpu_count"] == len(cl["gpus"])
+    if os.name == "nt":
+        assert cl["summary"]["gpu_count"] >= 1
+        types = {g["gpu_type"] for g in cl["gpus"]}
+        assert types.issubset({"dedicated", "integrated"})
+        for g in cl["gpus"]:
+            assert g["vram_total_mb"] >= 0
+            assert g["fan_label"]
+            assert g["telemetry_source"]
+
+
+def test_linux_sysfs_multigpu_and_render_cloud_probes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.services import gpu_telemetry
+
+    # 1. Verify simulated Linux sysfs tree detects BOTH Integrated Intel iGPU & Dedicated AMD dGPU
+    sys_root = tmp_path / "sys"
+    intel_dev = sys_root / "class" / "drm" / "card0" / "device"
+    intel_hw = intel_dev / "hwmon" / "hwmon0"
+    intel_hw.mkdir(parents=True)
+    (intel_dev / "vendor").write_text("0x8086\n")
+    (intel_dev / "device").write_text("0x9a49\n")
+    (intel_dev / "product_name").write_text("Intel Iris Xe Graphics\n")
+    (intel_dev / "uevent").write_text("DRIVER=i915\nPCI_SLOT_NAME=0000:00:02.0\n")
+    (intel_dev.parent / "gt_cur_freq_mhz").write_text("1150\n")
+    (intel_dev.parent / "gt_max_freq_mhz").write_text("1350\n")
+    (intel_hw / "temp1_input").write_text("44000\n")
+
+    amd_dev = sys_root / "class" / "drm" / "card1" / "device"
+    amd_hw = amd_dev / "hwmon" / "hwmon1"
+    amd_hw.mkdir(parents=True)
+    (amd_dev / "vendor").write_text("0x1002\n")
+    (amd_dev / "device").write_text("0x744c\n")
+    (amd_dev / "product_name").write_text("AMD Radeon RX 7900 XT\n")
+    (amd_dev / "uevent").write_text("DRIVER=amdgpu\nPCI_SLOT_NAME=0000:03:00.0\n")
+    (amd_dev / "gpu_busy_percent").write_text("64\n")
+    (amd_dev / "mem_info_vram_used").write_text(str(2048 * 1024 * 1024))
+    (amd_dev / "mem_info_vram_total").write_text(str(20480 * 1024 * 1024))
+    (amd_hw / "temp1_input").write_text("58000\n")
+    (amd_hw / "power1_average").write_text("145000000\n")
+    (amd_hw / "power1_cap").write_text("300000000\n")
+    (amd_hw / "fan1_input").write_text("1420\n")
+    (amd_hw / "pwm1").write_text("128\n")
+
+    drm_gpus = gpu_telemetry._query_linux_drm_gpus(str(sys_root))
+    assert len(drm_gpus) == 2
+    by_name = {g["name"]: g for g in drm_gpus}
+    assert by_name["Intel Iris Xe Graphics"]["gpu_type"] == "integrated"
+    assert by_name["Intel Iris Xe Graphics"]["temperature_c"] == 44.0
+    assert by_name["Intel Iris Xe Graphics"]["clock_graphics_mhz"] == 1150
+
+    amd_card = by_name["AMD Radeon RX 7900 XT"]
+    assert amd_card["gpu_type"] == "dedicated"
+    assert amd_card["utilization_pct"] == 64
+    assert amd_card["vram_total_mb"] == 20480.0
+    assert amd_card["temperature_c"] == 58.0
+    assert amd_card["power_draw_w"] == 145.0
+    assert amd_card["power_limit_w"] == 300.0
+    assert amd_card["fan_rpm"] == 1420
+    assert amd_card["fan_speed_pct"] == 50
+
+    # 2. Verify Render Cloud environment detection works cleanly without false hardware claims
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("RENDER_SERVICE_NAME", "bhu-dristi-api")
+    env_info = gpu_telemetry.detect_runtime_environment()
+    assert env_info["provider"] == "Render Cloud"
+    assert env_info["containerized"] is True
+    assert "bhu-dristi-api" in env_info["label"]
